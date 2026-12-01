@@ -126,6 +126,7 @@ services:
       OPENFIGI_API_KEY: ${OPENFIGI_API_KEY:-}
       PRICES_CRON: ${PRICES_CRON:-30 22 * * 1-5}
       WATCH_MINUTES: ${WATCH_MINUTES:-10}
+      ENRICH_MAX_MINUTES: ${ENRICH_MAX_MINUTES:-30}
     command: ["python", "-m", "market", "schedule"]
     depends_on: *after-migrate
 

@@ -112,6 +112,13 @@ npm run typecheck
 - Les PDF House papier (DocID ≠ `2…`) sont des scans : non parsés (marqués `skipped`).
 - 13F : un même CUSIP apparaît sur plusieurs lignes (gestionnaires) → agrégé ; amendements `13F-HR/A` ignorés.
 - Yahoo renvoie des cours ajustés des splits → les quantités historiques sont ajustées (`splits`).
+- Yahoo Finance et Stooq bloquent souvent les IP de datacenter (HTTP 429 / connexion coupée) : en
+  hébergement cloud, prévoir un autre fournisseur de cours. Sans cours, les 13F/HATVP sont valorisés à la
+  valeur déclarée et les positions STOCK Act / Form 4 ne peuvent pas être valorisées.
+- Premier passage : des milliers de CUSIP à associer ; sans clé OpenFIGI (~240 CUSIP/min) l'enrichissement
+  prend plusieurs passages (`ENRICH_MAX_MINUTES`), les plus grosses positions sont traitées en premier.
+- Certains déposants 13F déclarent encore en milliers après 2023 : corrigé par le prix implicite médian.
+- Ne pas usurper un User-Agent de navigateur pour contourner une limitation de débit.
 - `seed_demo.py` écrit des cours simulés : ne jamais le lancer sur une base réelle (ou `--purge` ensuite).
 - Les services api et auth ont tous deux un package `app` : dans un même venv, le test d'intégration charge
   auth par chemin de fichier.
