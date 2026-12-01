@@ -48,6 +48,49 @@
 - { ticker: SW,    country: FR, sector: Consommation discrétionnaire, name: Sodexo, alias: [sodexo] }
 - { ticker: AC,    country: FR, sector: Consommation discrétionnaire, name: Accor, alias: [accor] }
 - { ticker: EDF,   country: FR, sector: Services publics, name: EDF, alias: [electricite de france] }
+- { ticker: AMUN,  country: FR, sector: Finance, name: Amundi, alias: [amundi] }
+- { ticker: ALATA, country: FR, sector: Communication, name: Atari, alias: [atari] }
+- { ticker: AF,    country: FR, sector: Industrie, name: Air France-KLM, alias: [air france klm, air france] }
+- { ticker: BVI,   country: FR, sector: Industrie, name: Bureau Veritas, alias: [bureau veritas] }
+- { ticker: ELIS,  country: FR, sector: Industrie, name: Elis, alias: [elis] }
+- { ticker: EXA,   country: FR, sector: Technologie, name: Exail Technologies, alias: [exail technologies, exail] }
+- { ticker: GFC,   country: FR, sector: Immobilier, name: Gecina, alias: [gecina] }
+- { ticker: PWG,   country: FR, sector: Technologie, name: Prodways Group, alias: [prodways] }
+- { ticker: VK,    country: FR, sector: Énergie, name: Vallourec, alias: [vallourec] }
+- { ticker: VANTI, country: FR, sector: Technologie, name: Vantiva, alias: [vantiva, technicolor] }
+- { ticker: RF,    country: FR, sector: Finance, name: Eurazeo, alias: [eurazeo] }
+- { ticker: FNAC,  country: FR, sector: Consommation discrétionnaire, name: Fnac Darty, alias: [fnac darty, fnac] }
+- { ticker: FGR,   country: FR, sector: Industrie, name: Eiffage, alias: [eiffage] }
+- { ticker: IPN,   country: FR, sector: Santé, name: Ipsen, alias: [ipsen] }
+- { ticker: RXL,   country: FR, sector: Industrie, name: Rexel, alias: [rexel] }
+- { ticker: GET,   country: FR, sector: Industrie, name: Getlink, alias: [getlink, eurotunnel] }
+- { ticker: WLN,   country: FR, sector: Technologie, name: Worldline, alias: [worldline] }
+- { ticker: UBI,   country: FR, sector: Communication, name: Ubisoft, alias: [ubisoft] }
+- { ticker: SK,    country: FR, sector: Consommation discrétionnaire, name: SEB, alias: [groupe seb] }
+- { ticker: FR,    country: FR, sector: Consommation discrétionnaire, name: Valeo, alias: [valeo] }
+- { ticker: FRVIA, country: FR, sector: Consommation discrétionnaire, name: Forvia, alias: [forvia, faurecia] }
+- { ticker: AKE,   country: FR, sector: Matériaux, name: Arkema, alias: [arkema] }
+- { ticker: NK,    country: FR, sector: Matériaux, name: Imerys, alias: [imerys] }
+- { ticker: ETL,   country: FR, sector: Communication, name: Eutelsat, alias: [eutelsat] }
+- { ticker: NEX,   country: FR, sector: Industrie, name: Nexans, alias: [nexans] }
+- { ticker: SPIE,  country: FR, sector: Industrie, name: SPIE, alias: [spie] }
+- { ticker: SOP,   country: FR, sector: Technologie, name: Sopra Steria, alias: [sopra steria] }
+- { ticker: SCR,   country: FR, sector: Finance, name: SCOR, alias: [scor] }
+- { ticker: LI,    country: FR, sector: Immobilier, name: Klépierre, alias: [klepierre] }
+- { ticker: COV,   country: FR, sector: Immobilier, name: Covivio, alias: [covivio] }
+- { ticker: ENX,   country: FR, sector: Finance, name: Euronext, alias: [euronext] }
+- { ticker: BIM,   country: FR, sector: Santé, name: bioMérieux, alias: [biomerieux] }
+- { ticker: DIM,   country: FR, sector: Santé, name: Sartorius Stedim Biotech, alias: [sartorius stedim] }
+- { ticker: RCO,   country: FR, sector: Biens de consommation de base, name: Rémy Cointreau, alias: [remy cointreau] }
+- { ticker: TFI,   country: FR, sector: Communication, name: TF1, alias: [tf1] }
+- { ticker: ADP,   country: FR, sector: Industrie, name: Aéroports de Paris, alias: [aeroports de paris, groupe adp] }
+- { ticker: COFA,  country: FR, sector: Finance, name: Coface, alias: [coface] }
+- { ticker: TE,    country: FR, sector: Énergie, name: Technip Energies, alias: [technip energies] }
+- { ticker: VRLA,  country: FR, sector: Matériaux, name: Verallia, alias: [verallia] }
+- { ticker: MF,    country: FR, sector: Finance, name: Wendel, alias: [wendel] }
+- { ticker: ITP,   country: FR, sector: Biens de consommation de base, name: Interparfums, alias: [interparfums] }
+- { ticker: TRI,   country: FR, sector: Consommation discrétionnaire, name: Trigano, alias: [trigano] }
+- { ticker: VIRP,  country: FR, sector: Santé, name: Virbac, alias: [virbac] }
 - { ticker: ENI,   country: IT, sector: Énergie, name: Eni, alias: [eni spa, eni] }
 - { ticker: ENEL,  country: IT, sector: Services publics, name: Enel, alias: [enel] }
 - { ticker: ISP,   country: IT, sector: Finance, name: Intesa Sanpaolo, alias: [intesa sanpaolo, intesa] }

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import time
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 
@@ -20,18 +22,26 @@ FX_SYMBOLS = {"EUR": "EURUSD=X", "CAD": "CADUSD=X", "GBP": "GBPUSD=X", "CHF": "C
 
 
 # ---------------------------------------------------------------- enrichissement
-def enrich(http: RateLimitedClient, limit: int = 500) -> None:
-    _map_cusips(http, limit)
-    _sec_sectors(http, limit)
+def enrich(http: RateLimitedClient, budget_minutes: float | None = None) -> None:
+    """Enrichit par lots jusqu'à épuisement ou fin du budget de temps (ENRICH_MAX_MINUTES)."""
+    budget = budget_minutes if budget_minutes is not None else float(os.environ.get("ENRICH_MAX_MINUTES", "30"))
+    deadline = time.monotonic() + budget * 60
+    while time.monotonic() < deadline and _map_cusips(http, 100):
+        pass
+    while time.monotonic() < deadline and _sec_sectors(http, 100):
+        pass
 
 
-def _map_cusips(http: RateLimitedClient, limit: int) -> None:
+def _map_cusips(http: RateLimitedClient, limit: int) -> int:
+    """Associe un ticker aux CUSIP (13F), les plus grosses positions d'abord. Renvoie le nombre traité."""
     with transaction() as c:
-        rows = fetch_all(c, """SELECT id, cusip FROM securities WHERE ticker IS NULL AND cusip IS NOT NULL
-                               AND (enriched_at IS NULL OR enriched_at < now() - interval '30 days')
-                               ORDER BY id LIMIT :l""", l=limit)
+        rows = fetch_all(c, """SELECT s.id, s.cusip FROM securities s
+                               WHERE s.ticker IS NULL AND s.cusip IS NOT NULL
+                               AND (s.enriched_at IS NULL OR s.enriched_at < now() - interval '30 days')
+                               ORDER BY (SELECT max(h.value) FROM holdings h WHERE h.security_id = s.id) DESC NULLS LAST
+                               LIMIT :l""", l=limit)
     if not rows:
-        return
+        return 0
     mapping = providers.openfigi_map_cusips(http, [r["cusip"] for r in rows])
     with transaction() as c:
         for r in rows:
@@ -50,21 +60,24 @@ def _map_cusips(http: RateLimitedClient, limit: int) -> None:
                                   WHERE id=:id"""),
                           {"t": ticker, "m": ms, "f": m.get("figi"), "e": m.get("exchCode"), "id": r["id"]})
     log.info("OpenFIGI : %d/%d CUSIP associés à un ticker", len(mapping), len(rows))
+    return len(rows)
 
 
-def _sec_sectors(http: RateLimitedClient, limit: int) -> None:
+def _sec_sectors(http: RateLimitedClient, limit: int) -> int:
     with transaction() as c:
         rows = fetch_all(c, """SELECT id, ticker, cik FROM securities
                                WHERE sector IS NULL AND ticker IS NOT NULL AND COALESCE(country,'US')='US'
                                AND (enriched_at IS NULL OR enriched_at < now() - interval '30 days')
                                ORDER BY id LIMIT :l""", l=limit)
     if not rows:
-        return
+        return 0
+    global _ticker_index
     try:
-        index = providers.sec_ticker_index(http)
+        _ticker_index = _ticker_index or providers.sec_ticker_index(http)
     except Exception:  # noqa: BLE001
         log.exception("Index des tickers SEC indisponible")
-        return
+        return 0
+    index = _ticker_index
     for r in rows:
         cik = r["cik"] or (index.get(r["ticker"].upper().replace(".", "-")) or {}).get("cik")
         sic, desc = providers.sec_sic(http, cik) if cik else (None, None)
@@ -73,6 +86,10 @@ def _sec_sectors(http: RateLimitedClient, limit: int) -> None:
                               sector=COALESCE(:sector, sector), enriched_at=now() WHERE id=:id"""),
                       {"cik": cik, "sic": sic, "ind": desc, "sector": sector_from_sic(sic) if sic else None,
                        "id": r["id"]})
+    return len(rows)
+
+
+_ticker_index: dict | None = None
 
 
 # ---------------------------------------------------------------- cours
@@ -88,10 +105,21 @@ def refresh_prices(http: RateLimitedClient, limit: int = 2000) -> None:
             WHERE s.market_symbol IS NOT NULL
               AND (s.price_checked_at IS NULL OR s.price_checked_at < now() - interval '12 hours')
             ORDER BY s.price_checked_at NULLS FIRST LIMIT :l""", l=limit)
+    limited = done = 0
     for s in secs:
+        if limited >= 3:
+            log.warning("Fournisseur de cours en limitation (HTTP 429) : arrêt de ce passage, reprise au prochain")
+            break
         start = (s["last_price"] + timedelta(days=1)) if s["last_price"] else \
             ((s["first_needed"] or today - timedelta(days=365)) - timedelta(days=10))
-        hist = providers.yahoo_history(http, s["market_symbol"], start, today)
+        was_limited = False
+        try:
+            hist = providers.yahoo_history(http, s["market_symbol"], start, today)
+            limited = 0
+        except providers.RateLimited:
+            limited += 1
+            was_limited = True
+            hist = None
         closes = hist["closes"] if hist else []
         if not closes and (s["country"] or "US") == "US" and s["ticker"]:
             closes = providers.stooq_history(http, s["ticker"], start, today)
@@ -106,10 +134,12 @@ def refresh_prices(http: RateLimitedClient, limit: int = 2000) -> None:
                                       ON CONFLICT DO NOTHING"""), {"s": s["id"], "d": d, "r": ratio})
                 c.execute(text("UPDATE securities SET currency=:cur WHERE id=:id"),
                           {"cur": hist["currency"][:3], "id": s["id"]})
-            c.execute(text("UPDATE securities SET price_checked_at=now() WHERE id=:id"), {"id": s["id"]})
+            if closes or not was_limited:  # en cas de 429 sans secours, on réessaiera au prochain passage
+                c.execute(text("UPDATE securities SET price_checked_at=now() WHERE id=:id"), {"id": s["id"]})
+                done += 1
         if not closes:
             log.debug("Aucun cours pour %s", s["market_symbol"])
-    log.info("Cours mis à jour pour %d titres", len(secs))
+    log.info("Cours vérifiés pour %d/%d titres", done, len(secs))
     _refresh_fx(http)
 
 
@@ -127,7 +157,11 @@ def _refresh_fx(http: RateLimitedClient) -> None:
         start = (last[cur] + timedelta(days=1)) if cur in last else date(2015, 1, 1)
         if start > today:
             continue
-        hist = providers.yahoo_history(http, sym, start, today)
+        try:
+            hist = providers.yahoo_history(http, sym, start, today)
+        except providers.RateLimited:
+            log.warning("Taux de change %s indisponibles (HTTP 429)", cur)
+            return
         if not hist:
             continue
         with transaction() as c:

@@ -53,7 +53,14 @@ def parse_info_table(xml: bytes, filing_date: date) -> list[InfoRow]:
         else:
             agg[cusip] = InfoRow(text_of(row, "nameOfIssuer") or cusip, text_of(row, "titleOfClass") or "",
                                  cusip, value * mult, shares)
-    return sorted(agg.values(), key=lambda r: r.value, reverse=True)
+    rows = sorted(agg.values(), key=lambda r: r.value, reverse=True)
+    # Certains déposants déclarent encore en milliers après 2023 : prix implicite médian < 1 $ => x1000
+    if mult == 1:
+        implied = sorted(r.value / r.shares for r in rows if r.shares > 0 and r.value > 0)
+        if implied and implied[len(implied) // 2] < 1:
+            for r in rows:
+                r.value *= 1000
+    return rows
 
 
 def pick_info_table(files: list[str]) -> str | None:

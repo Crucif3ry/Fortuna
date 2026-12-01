@@ -13,6 +13,9 @@ from fortuna_common.text import normalize_name
 PATH = Path(__file__).with_name("companies_eu.yaml")
 CURRENCY = {"FR": "EUR", "IT": "EUR", "US": "USD", "CA": "CAD"}
 # formes juridiques ignorées lors du rapprochement
+# formes non cotées : parts sociales mutualistes, sociétés civiles, fonds, enveloppes fiscales
+NOT_LISTED = re.compile(r"\b(caisse|parts? sociales?|mutuel\w*|sci|scpi|sarl|sasu|eurl|snc|scea|gaec|selarl|fcp|fip|fcpi|"
+                        r"sicav|opcvm|pea|assurance vie|livret|cooperative)\b")
 LEGAL = re.compile(r"\b(sa|sas|se|spa|s p a|inc|corp|plc|nv|n v|ag|group|groupe|ord|actions?|titres?)\b")
 
 
@@ -30,6 +33,8 @@ def match_company(declared: str) -> SecurityIn | None:
     """'TOTALENERGIES SE' -> TTE (FR). Alias courts (axa, eni, total…) : uniquement en tête de nom,
     pour éviter les faux positifs du type « SCI des Orangers »."""
     n = normalize_name(declared)
+    if NOT_LISTED.search(n):
+        return None
     stripped = re.sub(r"\s+", " ", LEGAL.sub(" ", n)).strip()
     for alias, c in _companies():
         at_start = n == alias or stripped == alias or n.startswith(alias + " ")

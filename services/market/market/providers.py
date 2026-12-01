@@ -18,6 +18,10 @@ from fortuna_common.http import RateLimitedClient
 log = logging.getLogger("market.providers")
 
 
+class RateLimited(Exception):
+    """Le fournisseur refuse nos requêtes (HTTP 429) : inutile d'insister pendant ce passage."""
+
+
 def openfigi_map_cusips(http: RateLimitedClient, cusips: list[str]) -> dict[str, dict]:
     """Renvoie {cusip: {ticker, name, figi, exchCode}} pour les CUSIP reconnus (lots de 10)."""
     key = os.environ.get("OPENFIGI_API_KEY")
@@ -69,7 +73,9 @@ def yahoo_history(http: RateLimitedClient, symbol: str, start: date, end: date) 
     """{'currency': 'USD', 'closes': [(date, close)], 'splits': [(date, ratio)]} ou None."""
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
            f"?period1={_ts(start)}&period2={_ts(end) + 86400}&interval=1d&events=split")
-    r = http.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; Fortuna/1.0)"})
+    r = http.get(url, retries=1)
+    if r.status_code == 429:
+        raise RateLimited("Yahoo Finance")
     if r.status_code != 200:
         return None
     res = (r.json().get("chart") or {}).get("result") or []
@@ -94,7 +100,10 @@ def yahoo_history(http: RateLimitedClient, symbol: str, start: date, end: date) 
 def stooq_history(http: RateLimitedClient, ticker: str, start: date, end: date) -> list[tuple[date, float]]:
     """Secours pour les actions US : CSV Date,Open,High,Low,Close,Volume."""
     sym = ticker.lower().replace("-", ".") + ".us"
-    r = http.get(f"https://stooq.com/q/d/l/?s={sym}&i=d&d1={start:%Y%m%d}&d2={end:%Y%m%d}")
+    try:
+        r = http.get(f"https://stooq.com/q/d/l/?s={sym}&i=d&d1={start:%Y%m%d}&d2={end:%Y%m%d}", retries=0)
+    except Exception:  # noqa: BLE001 — secours seulement
+        return []
     if r.status_code != 200 or not r.text.startswith("Date"):
         return []
     out = []

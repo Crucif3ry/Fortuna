@@ -26,6 +26,13 @@ def test_13f_values_in_thousands_before_2023():
     assert rows[0].value == Decimal(100_000_000_000)
 
 
+def test_13f_detects_thousands_reported_after_2023():
+    xml = (FIX / "13f_infotable.xml").read_text().replace("75000000", "75000").replace("25000000", "25000") \
+        .replace("14000000", "14000")
+    rows = parse_info_table(xml.encode(), date(2024, 2, 14))
+    assert rows[0].value == Decimal(100_000_000) and rows[1].value == Decimal(14_000_000)
+
+
 def test_pick_info_table():
     assert pick_info_table(["primary_doc.xml", "46994.xml", "0001-index.htm"]) == "46994.xml"
     assert pick_info_table(["primary_doc.xml", "form13fInfoTable.xml"]) == "form13fInfoTable.xml"
@@ -101,6 +108,11 @@ def test_company_matching():
     assert match_company("ENI S.p.A.").ticker == "ENI"
     assert match_company("SCI des Orangers") is None
     assert match_company("Totalement Bio SARL") is None
+    assert match_company("Caisse locale - Crédit Agricole") is None
+    assert match_company("credit agricole").ticker == "ACA"
+    assert match_company("PEA BANQUE POSTALE") is None
+    assert match_company("Air France").ticker == "AF"
+    assert match_company("fnac darty").ticker == "FNAC"
 
 
 def test_amf_declaration():
