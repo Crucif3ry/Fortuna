@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<declaration>
+  <dateDepot>12/09/2024 14:22:10</dateDepot>
+  <general><declarant><civilite>Mme</civilite><nom>EXEMPLE</nom><prenom>Claire</prenom></declarant></general>
+  <participationFinanciereDto>
+    <neant>false</neant>
+    <items>
+      <items><nomSociete>TOTALENERGIES SE</nomSociete><evaluation>4 520</evaluation><nombreParts>80</nombreParts><capitalDetenu>0</capitalDetenu></items>
+      <items><nomSociete>LVMH</nomSociete><evaluation>12000,50</evaluation><nombreParts>18</nombreParts></items>
+      <items><nomSociete>SCI des Orangers</nomSociete><evaluation>150000</evaluation><nombreParts>50</nombreParts></items>
+      <items><nomSociete>[Données non publiées]</nomSociete><evaluation>[Données non publiées]</evaluation></items>
+    </items>
+  </participationFinanciereDto>
+  <participationDirigeantDto><neant>true</neant></participationDirigeantDto>
+</declaration>

@@ -1,0 +1,106 @@
+"""Fournisseurs de données de marché gratuits et publics.
+
+  * OpenFIGI (api.openfigi.com)  : CUSIP -> ticker (gratuit, clé optionnelle OPENFIGI_API_KEY)
+  * SEC (www.sec.gov / data.sec.gov) : ticker -> CIK -> code SIC -> secteur
+  * Yahoo Finance chart API       : cours de clôture quotidiens, splits, devises, taux de change
+  * Stooq (stooq.com)             : cours de secours (CSV) pour les actions US
+"""
+from __future__ import annotations
+
+import csv
+import io
+import logging
+import os
+from datetime import date, datetime, time, timezone
+
+from fortuna_common.http import RateLimitedClient
+
+log = logging.getLogger("market.providers")
+
+
+def openfigi_map_cusips(http: RateLimitedClient, cusips: list[str]) -> dict[str, dict]:
+    """Renvoie {cusip: {ticker, name, figi, exchCode}} pour les CUSIP reconnus (lots de 10)."""
+    key = os.environ.get("OPENFIGI_API_KEY")
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["X-OPENFIGI-APIKEY"] = key
+    batch = 100 if key else 10
+    out: dict[str, dict] = {}
+    for i in range(0, len(cusips), batch):
+        chunk = cusips[i:i + batch]
+        jobs = [{"idType": "ID_CUSIP", "idValue": c, "exchCode": "US"} for c in chunk]
+        r = http.post("https://api.openfigi.com/v3/mapping", json=jobs, headers=headers)
+        if r.status_code != 200:
+            log.warning("OpenFIGI HTTP %s", r.status_code)
+            continue
+        for cusip, res in zip(chunk, r.json()):
+            data = res.get("data") or []
+            equity = [d for d in data if (d.get("marketSector") or "").lower() == "equity"] or data
+            if equity:
+                d = equity[0]
+                out[cusip] = {"ticker": d.get("ticker"), "name": d.get("name"), "figi": d.get("figi"),
+                              "exchCode": d.get("exchCode")}
+    return out
+
+
+def sec_ticker_index(http: RateLimitedClient) -> dict[str, dict]:
+    """company_tickers.json : {TICKER: {cik, title}}."""
+    r = http.get("https://www.sec.gov/files/company_tickers.json")
+    r.raise_for_status()
+    return {v["ticker"].upper(): {"cik": str(v["cik_str"]), "title": v["title"]} for v in r.json().values()}
+
+
+def sec_sic(http: RateLimitedClient, cik: str) -> tuple[int | None, str | None]:
+    r = http.get(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json")
+    if r.status_code != 200:
+        return None, None
+    d = r.json()
+    try:
+        return int(d.get("sic") or 0) or None, d.get("sicDescription")
+    except ValueError:
+        return None, d.get("sicDescription")
+
+
+def _ts(d: date) -> int:
+    return int(datetime.combine(d, time(), tzinfo=timezone.utc).timestamp())
+
+
+def yahoo_history(http: RateLimitedClient, symbol: str, start: date, end: date) -> dict | None:
+    """{'currency': 'USD', 'closes': [(date, close)], 'splits': [(date, ratio)]} ou None."""
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+           f"?period1={_ts(start)}&period2={_ts(end) + 86400}&interval=1d&events=split")
+    r = http.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; Fortuna/1.0)"})
+    if r.status_code != 200:
+        return None
+    res = (r.json().get("chart") or {}).get("result") or []
+    if not res:
+        return None
+    res = res[0]
+    ts = res.get("timestamp") or []
+    closes = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+    out = [(datetime.fromtimestamp(t, tz=timezone.utc).date(), float(c)) for t, c in zip(ts, closes) if c is not None]
+    splits = []
+    for s in ((res.get("events") or {}).get("splits") or {}).values():
+        num, den = s.get("numerator") or 0, s.get("denominator") or 0
+        if num and den:
+            splits.append((datetime.fromtimestamp(s["date"], tz=timezone.utc).date(), num / den))
+    currency = (res.get("meta") or {}).get("currency") or "USD"
+    if currency == "GBp":  # pence
+        out = [(d, c / 100) for d, c in out]
+        currency = "GBP"
+    return {"currency": currency.upper(), "closes": out, "splits": splits}
+
+
+def stooq_history(http: RateLimitedClient, ticker: str, start: date, end: date) -> list[tuple[date, float]]:
+    """Secours pour les actions US : CSV Date,Open,High,Low,Close,Volume."""
+    sym = ticker.lower().replace("-", ".") + ".us"
+    r = http.get(f"https://stooq.com/q/d/l/?s={sym}&i=d&d1={start:%Y%m%d}&d2={end:%Y%m%d}")
+    if r.status_code != 200 or not r.text.startswith("Date"):
+        return []
+    out = []
+    for row in csv.DictReader(io.StringIO(r.text)):
+        try:
+            out.append((date.fromisoformat(row["Date"]), float(row["Close"])))
+        except (KeyError, ValueError):
+            continue
+    return out

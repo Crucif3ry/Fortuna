@@ -1,0 +1,88 @@
+from datetime import date
+
+import pytest
+
+from market.analytics import Holding, PriceBook, Tx, compute_positions, summarize
+
+
+def book(**kw) -> PriceBook:
+    return PriceBook(**kw)
+
+
+def test_13f_cost_basis_from_successive_snapshots():
+    # T1 : 100 titres valant 10 $ ; T2 : 150 titres à 20 $ ; cours actuel 30 $
+    hs = [
+        Holding("sec_13f", "acc1", date(2024, 3, 31), 1, 100, 1000, "USD"),
+        Holding("sec_13f", "acc2", date(2024, 6, 30), 1, 150, 3000, "USD"),
+    ]
+    b = book(prices={1: [(date(2024, 12, 31), 30.0)]})
+    (p,) = compute_positions(hs, [], b)
+    assert p.shares == 150
+    assert p.cost_usd == pytest.approx(100 * 10 + 50 * 20)
+    assert p.value_usd == pytest.approx(4500)
+    assert p.perf_pct == pytest.approx((4500 / 2000 - 1) * 100)
+
+
+def test_13f_position_sold_out_disappears_and_partial_sale_keeps_avg_cost():
+    hs = [
+        Holding("sec_13f", "a1", date(2024, 3, 31), 1, 100, 1000, "USD"),
+        Holding("sec_13f", "a1", date(2024, 3, 31), 2, 10, 100, "USD"),
+        Holding("sec_13f", "a2", date(2024, 6, 30), 1, 40, 800, "USD"),
+    ]
+    b = book(prices={1: [(date(2024, 12, 31), 25.0)]})
+    ps = compute_positions(hs, [], b)
+    assert [p.security_id for p in ps] == [1]
+    assert ps[0].cost_usd == pytest.approx(400)  # coût moyen 10 $ conservé
+
+
+def test_stock_act_amount_range_converted_to_shares_with_close_price():
+    txs = [
+        Tx("us_house", date(2024, 1, 10), "BUY", 7, None, None, 8000.5, "USD"),   # 1 001–15 000
+        Tx("us_house", date(2024, 6, 10), "SELL", 7, None, None, 8000.5, "USD"),
+        Tx("us_house", date(2024, 7, 1), "BUY", 7, None, None, 32500.5, "USD"),
+    ]
+    b = book(prices={7: [(date(2024, 1, 10), 100.0), (date(2024, 6, 10), 200.0), (date(2024, 7, 1), 250.0),
+                         (date(2024, 12, 31), 300.0)]})
+    (p,) = compute_positions([], txs, b)
+    # achat 80,005 titres, vente 40,0025, achat 130,002
+    assert p.shares == pytest.approx(80.005 - 40.0025 + 130.002, rel=1e-6)
+    assert p.realized_usd == pytest.approx(40.0025 * 100, rel=1e-6)
+    assert p.value_usd == pytest.approx(p.shares * 300)
+
+
+def test_form4_shares_after_and_split_adjustment():
+    # 1 000 titres achetés à 400 $ avant un split 10:1, puis 10 990 détenus déclarés après
+    txs = [Tx("sec_form4", date(2024, 3, 1), "BUY", 3, 1000, 400.0, None, "USD", shares_after=1000,
+              ownership_key="D|")]
+    b = book(prices={3: [(date(2024, 3, 1), 40.0), (date(2024, 12, 31), 50.0)]}, splits={3: [(date(2024, 6, 10), 10.0)]})
+    (p,) = compute_positions([], txs, b)
+    assert p.shares == pytest.approx(10000)
+    assert p.avg_cost_usd == pytest.approx(40.0)
+    assert p.perf_pct == pytest.approx(25.0)
+
+
+def test_hatvp_value_only_in_eur_follows_market_price():
+    hs = [Holding("fr_hatvp", "x.xml", date(2024, 1, 15), 9, None, 10_000, "EUR")]
+    b = book(prices={9: [(date(2024, 1, 15), 100.0), (date(2024, 12, 31), 120.0)]}, currency={9: "EUR"},
+             fx={"EUR": [(date(2024, 1, 15), 1.10), (date(2024, 12, 31), 1.05)]})
+    (p,) = compute_positions(hs, [], b)
+    assert p.cost_usd == pytest.approx(11_000)
+    # valeur = 10 000 € * 1,10 * (120*1,05)/(100*1,10)
+    assert p.value_usd == pytest.approx(11_000 * (126 / 110))
+
+
+def test_holdings_take_precedence_and_summary():
+    hs = [Holding("sec_13f", "a", date(2024, 9, 30), 1, 10, 1000, "USD")]
+    txs = [Tx("sec_form4", date(2024, 1, 1), "BUY", 2, 5, 10.0, None, "USD")]
+    b = book(prices={1: [(date(2024, 12, 31), 150.0)], 2: [(date(2024, 12, 31), 20.0)]})
+    ps = {p.security_id: p for p in compute_positions(hs, txs, b)}
+    assert ps[1].basis == "holdings" and ps[2].basis == "transactions"
+    s = summarize(list(ps.values()))
+    assert s["total_value_usd"] == pytest.approx(1500 + 100)
+    assert s["total_cost_usd"] == pytest.approx(1000 + 50)
+    assert s["n_positions"] == 2
+
+
+def test_missing_price_and_quantity_is_ignored():
+    txs = [Tx("us_senate", date(2024, 1, 1), "BUY", 5, None, None, 8000, "USD")]
+    assert compute_positions([], txs, book()) == []

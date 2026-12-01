@@ -1,0 +1,77 @@
+# Correspondance nom de société -> ticker pour les déclarations sans ticker (HATVP, AMF).
+# alias : formes normalisées (minuscules, sans accents) recherchées dans le nom déclaré.
+# Couvre le CAC 40, une partie du SBF 120, le FTSE MIB et quelques grandes valeurs US/CA souvent déclarées.
+- { ticker: AI,    country: FR, sector: Matériaux, name: Air Liquide, alias: [air liquide] }
+- { ticker: AIR,   country: FR, sector: Industrie, name: Airbus, alias: [airbus] }
+- { ticker: MT,    country: FR, sector: Matériaux, name: ArcelorMittal, alias: [arcelormittal, arcelor mittal] }
+- { ticker: CS,    country: FR, sector: Finance, name: AXA, alias: [axa] }
+- { ticker: BNP,   country: FR, sector: Finance, name: BNP Paribas, alias: [bnp paribas, bnp] }
+- { ticker: EN,    country: FR, sector: Industrie, name: Bouygues, alias: [bouygues] }
+- { ticker: CAP,   country: FR, sector: Technologie, name: Capgemini, alias: [capgemini, cap gemini] }
+- { ticker: CA,    country: FR, sector: Biens de consommation de base, name: Carrefour, alias: [carrefour] }
+- { ticker: ACA,   country: FR, sector: Finance, name: Crédit Agricole, alias: [credit agricole] }
+- { ticker: BN,    country: FR, sector: Biens de consommation de base, name: Danone, alias: [danone] }
+- { ticker: DSY,   country: FR, sector: Technologie, name: Dassault Systèmes, alias: [dassault systemes] }
+- { ticker: AM,    country: FR, sector: Industrie, name: Dassault Aviation, alias: [dassault aviation] }
+- { ticker: EDEN,  country: FR, sector: Industrie, name: Edenred, alias: [edenred] }
+- { ticker: ENGI,  country: FR, sector: Services publics, name: Engie, alias: [engie, gdf suez] }
+- { ticker: EL,    country: FR, sector: Santé, name: EssilorLuxottica, alias: [essilorluxottica, essilor] }
+- { ticker: ERF,   country: FR, sector: Santé, name: Eurofins Scientific, alias: [eurofins] }
+- { ticker: RMS,   country: FR, sector: Consommation discrétionnaire, name: Hermès International, alias: [hermes international, hermes] }
+- { ticker: KER,   country: FR, sector: Consommation discrétionnaire, name: Kering, alias: [kering] }
+- { ticker: OR,    country: FR, sector: Biens de consommation de base, name: L'Oréal, alias: [l oreal, loreal] }
+- { ticker: LR,    country: FR, sector: Industrie, name: Legrand, alias: [legrand] }
+- { ticker: MC,    country: FR, sector: Consommation discrétionnaire, name: LVMH, alias: [lvmh, moet hennessy louis vuitton] }
+- { ticker: ML,    country: FR, sector: Consommation discrétionnaire, name: Michelin, alias: [michelin] }
+- { ticker: ORA,   country: FR, sector: Communication, name: Orange, alias: [orange sa, orange, france telecom] }
+- { ticker: RI,    country: FR, sector: Biens de consommation de base, name: Pernod Ricard, alias: [pernod ricard] }
+- { ticker: PUB,   country: FR, sector: Communication, name: Publicis Groupe, alias: [publicis] }
+- { ticker: RNO,   country: FR, sector: Consommation discrétionnaire, name: Renault, alias: [renault] }
+- { ticker: SAF,   country: FR, sector: Industrie, name: Safran, alias: [safran] }
+- { ticker: SGO,   country: FR, sector: Industrie, name: Saint-Gobain, alias: [saint gobain] }
+- { ticker: SAN,   country: FR, sector: Santé, name: Sanofi, alias: [sanofi] }
+- { ticker: SU,    country: FR, sector: Industrie, name: Schneider Electric, alias: [schneider electric, schneider] }
+- { ticker: GLE,   country: FR, sector: Finance, name: Société Générale, alias: [societe generale] }
+- { ticker: STLAP, country: FR, sector: Consommation discrétionnaire, name: Stellantis, alias: [stellantis, psa peugeot, peugeot] }
+- { ticker: STMPA, country: FR, sector: Technologie, name: STMicroelectronics, alias: [stmicroelectronics] }
+- { ticker: TEP,   country: FR, sector: Industrie, name: Teleperformance, alias: [teleperformance] }
+- { ticker: HO,    country: FR, sector: Industrie, name: Thales, alias: [thales] }
+- { ticker: TTE,   country: FR, sector: Énergie, name: TotalEnergies, alias: [totalenergies, total energies, total sa, total] }
+- { ticker: URW,   country: FR, sector: Immobilier, name: Unibail-Rodamco-Westfield, alias: [unibail] }
+- { ticker: VIE,   country: FR, sector: Services publics, name: Veolia Environnement, alias: [veolia] }
+- { ticker: DG,    country: FR, sector: Industrie, name: Vinci, alias: [vinci] }
+- { ticker: VIV,   country: FR, sector: Communication, name: Vivendi, alias: [vivendi] }
+- { ticker: BOL,   country: FR, sector: Industrie, name: Bolloré, alias: [bollore] }
+- { ticker: ATO,   country: FR, sector: Technologie, name: Atos, alias: [atos] }
+- { ticker: ALO,   country: FR, sector: Industrie, name: Alstom, alias: [alstom] }
+- { ticker: FDJ,   country: FR, sector: Consommation discrétionnaire, name: FDJ United, alias: [francaise des jeux, fdj] }
+- { ticker: SW,    country: FR, sector: Consommation discrétionnaire, name: Sodexo, alias: [sodexo] }
+- { ticker: AC,    country: FR, sector: Consommation discrétionnaire, name: Accor, alias: [accor] }
+- { ticker: EDF,   country: FR, sector: Services publics, name: EDF, alias: [electricite de france] }
+- { ticker: ENI,   country: IT, sector: Énergie, name: Eni, alias: [eni spa, eni] }
+- { ticker: ENEL,  country: IT, sector: Services publics, name: Enel, alias: [enel] }
+- { ticker: ISP,   country: IT, sector: Finance, name: Intesa Sanpaolo, alias: [intesa sanpaolo, intesa] }
+- { ticker: UCG,   country: IT, sector: Finance, name: UniCredit, alias: [unicredit] }
+- { ticker: G,     country: IT, sector: Finance, name: Assicurazioni Generali, alias: [assicurazioni generali, generali] }
+- { ticker: RACE,  country: IT, sector: Consommation discrétionnaire, name: Ferrari, alias: [ferrari] }
+- { ticker: STLAM, country: IT, sector: Consommation discrétionnaire, name: Stellantis (Milan), alias: [stellantis milano] }
+- { ticker: LDO,   country: IT, sector: Industrie, name: Leonardo, alias: [leonardo spa, leonardo] }
+- { ticker: TIT,   country: IT, sector: Communication, name: Telecom Italia, alias: [telecom italia, tim spa] }
+- { ticker: MB,    country: IT, sector: Finance, name: Mediobanca, alias: [mediobanca] }
+- { ticker: PST,   country: IT, sector: Finance, name: Poste Italiane, alias: [poste italiane] }
+- { ticker: MONC,  country: IT, sector: Consommation discrétionnaire, name: Moncler, alias: [moncler] }
+- { ticker: PRY,   country: IT, sector: Industrie, name: Prysmian, alias: [prysmian] }
+- { ticker: SRG,   country: IT, sector: Services publics, name: Snam, alias: [snam] }
+- { ticker: TRN,   country: IT, sector: Services publics, name: Terna, alias: [terna] }
+- { ticker: EXO,   country: IT, sector: Finance, name: Exor, alias: [exor] }
+- { ticker: CPR,   country: IT, sector: Biens de consommation de base, name: Campari, alias: [campari] }
+- { ticker: AAPL,  country: US, sector: Technologie, name: Apple, alias: [apple inc, apple] }
+- { ticker: MSFT,  country: US, sector: Technologie, name: Microsoft, alias: [microsoft] }
+- { ticker: GOOGL, country: US, sector: Communication, name: Alphabet, alias: [alphabet, google] }
+- { ticker: AMZN,  country: US, sector: Consommation discrétionnaire, name: Amazon, alias: [amazon] }
+- { ticker: NVDA,  country: US, sector: Technologie, name: NVIDIA, alias: [nvidia] }
+- { ticker: TSLA,  country: US, sector: Consommation discrétionnaire, name: Tesla, alias: [tesla] }
+- { ticker: META,  country: US, sector: Communication, name: Meta Platforms, alias: [meta platforms, facebook] }
+- { ticker: RY,    country: CA, sector: Finance, name: Royal Bank of Canada, alias: [royal bank of canada, banque royale] }
+- { ticker: TD,    country: CA, sector: Finance, name: Toronto-Dominion Bank, alias: [toronto dominion] }
+- { ticker: SHOP,  country: CA, sector: Technologie, name: Shopify, alias: [shopify] }

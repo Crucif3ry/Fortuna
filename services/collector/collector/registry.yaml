@@ -1,0 +1,152 @@
+# Personnes influentes suivies via des dépôts officiels SEC (13F, Form 4).
+# Les dirigeants français (AMF) sont découverts à partir de la liste de sociétés AMF_COMPANIES.
+# Les élus (Congrès US, HATVP) sont découverts automatiquement et n'ont pas besoin d'être listés ici.
+#
+# sources:
+#   sec_13f:   { cik: "0001067983" }           # CIK connu
+#   sec_13f:   { edgar_name: "Nom du déposant" } # sinon résolu via la recherche EDGAR (ignoré si introuvable)
+#   sec_form4: { cik: "..." }                    # CIK de la personne physique (reporting owner)
+
+# ---------------------------------------------------------------- États-Unis
+- name: Warren Buffett
+  country: US
+  category: investor
+  role: Président-directeur général
+  organization: Berkshire Hathaway
+  sources: { sec_13f: { cik: "0001067983" } }
+
+- name: Bill Gates
+  country: US
+  category: investor
+  role: Fondateur
+  organization: Bill & Melinda Gates Foundation Trust
+  sources: { sec_13f: { cik: "0001166559" } }
+
+- name: Michael Burry
+  country: US
+  category: investor
+  role: Fondateur
+  organization: Scion Asset Management
+  sources: { sec_13f: { cik: "0001649339" } }
+
+- name: Bill Ackman
+  country: US
+  category: investor
+  role: CEO
+  organization: Pershing Square Capital Management
+  sources: { sec_13f: { cik: "0001336528" } }
+
+- name: Carl Icahn
+  country: US
+  category: investor
+  role: Fondateur
+  organization: Icahn Enterprises
+  sources: { sec_13f: { cik: "0000921669" } }
+
+- name: Ray Dalio
+  country: US
+  category: investor
+  role: Fondateur
+  organization: Bridgewater Associates
+  sources: { sec_13f: { cik: "0001350694" } }
+
+- name: Stanley Druckenmiller
+  country: US
+  category: investor
+  role: Fondateur
+  organization: Duquesne Family Office
+  sources: { sec_13f: { cik: "0001536411" } }
+
+- name: David Tepper
+  country: US
+  category: investor
+  role: Fondateur
+  organization: Appaloosa Management
+  sources: { sec_13f: { edgar_name: "Appaloosa LP" } }
+
+- name: Elon Musk
+  country: US
+  category: executive
+  role: CEO
+  organization: Tesla
+  sources: { sec_form4: { cik: "0001494730" } }
+
+- name: Jeff Bezos
+  country: US
+  category: executive
+  role: Fondateur, président exécutif
+  organization: Amazon
+  sources: { sec_form4: { cik: "0001043298" } }
+
+- name: Mark Zuckerberg
+  country: US
+  category: executive
+  role: CEO
+  organization: Meta Platforms
+  sources: { sec_form4: { cik: "0001548760" } }
+
+- name: Jensen Huang
+  country: US
+  category: executive
+  role: CEO
+  organization: NVIDIA
+  sources: { sec_form4: { cik: "0001197647" } }
+
+# ---------------------------------------------------------------- Canada
+- name: Prem Watsa
+  country: CA
+  category: investor
+  role: Président
+  organization: Fairfax Financial Holdings
+  sources: { sec_13f: { cik: "0000915191" } }
+
+- name: Bruce Flatt
+  country: CA
+  category: investor
+  role: CEO
+  organization: Brookfield Corporation
+  sources: { sec_13f: { edgar_name: "Brookfield Corp" } }
+
+- name: CPP Investments
+  country: CA
+  category: investor
+  role: Fonds de pension public
+  organization: Canada Pension Plan Investment Board
+  sources: { sec_13f: { edgar_name: "Canada Pension Plan Investment Board" } }
+
+- name: Stephen Jarislowsky
+  country: CA
+  category: investor
+  role: Fondateur
+  organization: Jarislowsky, Fraser Ltd
+  sources: { sec_13f: { edgar_name: "Jarislowsky, Fraser Ltd" } }
+
+# ---------------------------------------------------------------- France
+- name: Édouard Carmignac
+  country: FR
+  category: investor
+  role: Fondateur
+  organization: Carmignac Gestion
+  sources: { sec_13f: { edgar_name: "Carmignac Gestion" } }
+
+- name: Comgest
+  country: FR
+  category: investor
+  role: Société de gestion
+  organization: Comgest Global Investors
+  sources: { sec_13f: { edgar_name: "Comgest Global Investors" } }
+
+# ---------------------------------------------------------------- Italie
+- name: Eurizon Capital
+  country: IT
+  category: investor
+  role: Société de gestion (groupe Intesa Sanpaolo)
+  organization: Eurizon Capital SGR
+  sources: { sec_13f: { edgar_name: "Eurizon Capital" } }
+
+- name: Generali Investments
+  country: IT
+  category: investor
+  role: Société de gestion (groupe Generali)
+  organization: Generali Investments
+  sources: { sec_13f: { edgar_name: "Generali" } }

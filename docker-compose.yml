@@ -1,0 +1,133 @@
+# Fortuna — architecture microservices
+#
+#   gateway (nginx + frontend React) :8080
+#     ├── /api  -> api      (FastAPI, lecture : profils, recherche, détenteurs)
+#     └── /auth -> auth     (FastAPI, comptes, JWT, réglages, favoris)
+#   collector-us   STOCK Act : House Clerk + Senate eFD
+#   collector-sec  SEC EDGAR : 13F + Form 4
+#   collector-eu   HATVP (+ AMF expérimental)
+#   market         OpenFIGI, secteurs SEC, cours Yahoo/Stooq, change, calcul des portefeuilles
+#   migrate        applique db/migrations puis s'arrête
+#   postgres       base unique
+
+x-python-env: &python-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-fortuna}:${POSTGRES_PASSWORD:-fortuna}@postgres:5432/${POSTGRES_DB:-fortuna}
+  SEC_USER_AGENT: ${SEC_USER_AGENT:-Fortuna research admin@example.com}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+x-after-migrate: &after-migrate
+  postgres:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fortuna}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fortuna}
+      POSTGRES_DB: ${POSTGRES_DB:-fortuna}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build: { context: ., dockerfile: services/market/Dockerfile }
+    image: fortuna-market
+    command: ["python", "-m", "fortuna_common.migrate", "/migrations"]
+    environment: *python-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build: { context: ., dockerfile: services/api/Dockerfile }
+    image: fortuna-api
+    restart: unless-stopped
+    environment: *python-env
+    depends_on: *after-migrate
+
+  auth:
+    build: { context: ., dockerfile: services/auth/Dockerfile }
+    image: fortuna-auth
+    restart: unless-stopped
+    environment:
+      <<: *python-env
+      JWT_SECRET: ${JWT_SECRET:?définissez JWT_SECRET dans .env}
+      JWT_TTL_HOURS: ${JWT_TTL_HOURS:-168}
+    depends_on: *after-migrate
+
+  gateway:
+    build: { context: services/frontend }
+    image: fortuna-gateway
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+
+  collector-us:
+    build: { context: ., dockerfile: services/collector/Dockerfile }
+    image: fortuna-collector
+    restart: unless-stopped
+    environment:
+      <<: *python-env
+      SOURCES: us_house,us_senate
+      SCHEDULE_CRON: ${COLLECT_US_CRON:-17 */6 * * *}
+      HOUSE_YEARS: ${HOUSE_YEARS:-}
+      HOUSE_MAX_DOCS_PER_RUN: ${HOUSE_MAX_DOCS_PER_RUN:-500}
+      SENATE_LOOKBACK_DAYS: ${SENATE_LOOKBACK_DAYS:-730}
+    depends_on: *after-migrate
+
+  collector-sec:
+    image: fortuna-collector
+    restart: unless-stopped
+    environment:
+      <<: *python-env
+      SOURCES: sec_13f,sec_form4
+      SCHEDULE_CRON: ${COLLECT_SEC_CRON:-43 5 * * *}
+      SEC_13F_QUARTERS: ${SEC_13F_QUARTERS:-8}
+      FORM4_SINCE: ${FORM4_SINCE:-2023-01-01}
+    depends_on:
+      <<: *after-migrate
+      collector-us:
+        condition: service_started
+
+  collector-eu:
+    image: fortuna-collector
+    restart: unless-stopped
+    environment:
+      <<: *python-env
+      SOURCES: ${EU_SOURCES:-fr_hatvp}
+      SCHEDULE_CRON: ${COLLECT_EU_CRON:-29 4 * * 1}
+      HATVP_MANDATES: ${HATVP_MANDATES:-depute,senateur,gouvernement,europe}
+      AMF_COMPANIES: ${AMF_COMPANIES:-LVMH,KERING,HERMES,L'OREAL,TOTALENERGIES}
+    depends_on:
+      <<: *after-migrate
+      collector-us:
+        condition: service_started
+
+  market:
+    image: fortuna-market
+    restart: unless-stopped
+    environment:
+      <<: *python-env
+      OPENFIGI_API_KEY: ${OPENFIGI_API_KEY:-}
+      PRICES_CRON: ${PRICES_CRON:-30 22 * * 1-5}
+      WATCH_MINUTES: ${WATCH_MINUTES:-10}
+    command: ["python", "-m", "market", "schedule"]
+    depends_on: *after-migrate
+
+volumes:
+  pgdata:

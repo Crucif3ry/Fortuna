@@ -1,0 +1,235 @@
+"""Tâches du service market : enrichissement des titres, cours, puis calcul des portefeuilles."""
+from __future__ import annotations
+
+import logging
+from collections import Counter, defaultdict
+from datetime import date, timedelta
+
+from sqlalchemy import text
+
+from fortuna_common.db import fetch_all, fetch_one, transaction
+from fortuna_common.http import RateLimitedClient
+from fortuna_common.sectors import sector_from_sic
+from fortuna_common.store import market_symbol_for, merge_securities
+
+from . import providers
+from .analytics import Holding, PriceBook, Tx, compute_positions, summarize
+
+log = logging.getLogger("market.jobs")
+FX_SYMBOLS = {"EUR": "EURUSD=X", "CAD": "CADUSD=X", "GBP": "GBPUSD=X", "CHF": "CHFUSD=X"}
+
+
+# ---------------------------------------------------------------- enrichissement
+def enrich(http: RateLimitedClient, limit: int = 500) -> None:
+    _map_cusips(http, limit)
+    _sec_sectors(http, limit)
+
+
+def _map_cusips(http: RateLimitedClient, limit: int) -> None:
+    with transaction() as c:
+        rows = fetch_all(c, """SELECT id, cusip FROM securities WHERE ticker IS NULL AND cusip IS NOT NULL
+                               AND (enriched_at IS NULL OR enriched_at < now() - interval '30 days')
+                               ORDER BY id LIMIT :l""", l=limit)
+    if not rows:
+        return
+    mapping = providers.openfigi_map_cusips(http, [r["cusip"] for r in rows])
+    with transaction() as c:
+        for r in rows:
+            m = mapping.get(r["cusip"])
+            if not m or not m.get("ticker"):
+                c.execute(text("UPDATE securities SET enriched_at=now() WHERE id=:id"), {"id": r["id"]})
+                continue
+            ticker = m["ticker"].upper().replace("/", ".")
+            ms = market_symbol_for(ticker, "US")
+            existing = fetch_one(c, "SELECT id FROM securities WHERE market_symbol=:m AND id<>:id", m=ms, id=r["id"])
+            if existing:
+                merge_securities(c, existing["id"], r["id"])
+                log.info("Fusion CUSIP %s -> %s", r["cusip"], ms)
+            else:
+                c.execute(text("""UPDATE securities SET ticker=:t, market_symbol=:m, figi=:f, exchange=:e
+                                  WHERE id=:id"""),
+                          {"t": ticker, "m": ms, "f": m.get("figi"), "e": m.get("exchCode"), "id": r["id"]})
+    log.info("OpenFIGI : %d/%d CUSIP associés à un ticker", len(mapping), len(rows))
+
+
+def _sec_sectors(http: RateLimitedClient, limit: int) -> None:
+    with transaction() as c:
+        rows = fetch_all(c, """SELECT id, ticker, cik FROM securities
+                               WHERE sector IS NULL AND ticker IS NOT NULL AND COALESCE(country,'US')='US'
+                               AND (enriched_at IS NULL OR enriched_at < now() - interval '30 days')
+                               ORDER BY id LIMIT :l""", l=limit)
+    if not rows:
+        return
+    try:
+        index = providers.sec_ticker_index(http)
+    except Exception:  # noqa: BLE001
+        log.exception("Index des tickers SEC indisponible")
+        return
+    for r in rows:
+        cik = r["cik"] or (index.get(r["ticker"].upper().replace(".", "-")) or {}).get("cik")
+        sic, desc = providers.sec_sic(http, cik) if cik else (None, None)
+        with transaction() as c:
+            c.execute(text("""UPDATE securities SET cik=COALESCE(cik,:cik), sic=:sic, industry=:ind,
+                              sector=COALESCE(:sector, sector), enriched_at=now() WHERE id=:id"""),
+                      {"cik": cik, "sic": sic, "ind": desc, "sector": sector_from_sic(sic) if sic else None,
+                       "id": r["id"]})
+
+
+# ---------------------------------------------------------------- cours
+def refresh_prices(http: RateLimitedClient, limit: int = 2000) -> None:
+    today = date.today()
+    with transaction() as c:
+        secs = fetch_all(c, """
+            SELECT s.id, s.market_symbol, s.ticker, s.country,
+                   (SELECT max(date) FROM prices p WHERE p.security_id = s.id) AS last_price,
+                   LEAST((SELECT min(tx_date) FROM transactions t WHERE t.security_id = s.id),
+                         (SELECT min(as_of_date) FROM holdings h WHERE h.security_id = s.id)) AS first_needed
+            FROM securities s
+            WHERE s.market_symbol IS NOT NULL
+              AND (s.price_checked_at IS NULL OR s.price_checked_at < now() - interval '12 hours')
+            ORDER BY s.price_checked_at NULLS FIRST LIMIT :l""", l=limit)
+    for s in secs:
+        start = (s["last_price"] + timedelta(days=1)) if s["last_price"] else \
+            ((s["first_needed"] or today - timedelta(days=365)) - timedelta(days=10))
+        hist = providers.yahoo_history(http, s["market_symbol"], start, today)
+        closes = hist["closes"] if hist else []
+        if not closes and (s["country"] or "US") == "US" and s["ticker"]:
+            closes = providers.stooq_history(http, s["ticker"], start, today)
+        with transaction() as c:
+            for d, close in closes:
+                c.execute(text("""INSERT INTO prices (security_id, date, close) VALUES (:s, :d, :c)
+                                  ON CONFLICT (security_id, date) DO UPDATE SET close=EXCLUDED.close"""),
+                          {"s": s["id"], "d": d, "c": close})
+            if hist:
+                for d, ratio in hist["splits"]:
+                    c.execute(text("""INSERT INTO splits (security_id, date, ratio) VALUES (:s, :d, :r)
+                                      ON CONFLICT DO NOTHING"""), {"s": s["id"], "d": d, "r": ratio})
+                c.execute(text("UPDATE securities SET currency=:cur WHERE id=:id"),
+                          {"cur": hist["currency"][:3], "id": s["id"]})
+            c.execute(text("UPDATE securities SET price_checked_at=now() WHERE id=:id"), {"id": s["id"]})
+        if not closes:
+            log.debug("Aucun cours pour %s", s["market_symbol"])
+    log.info("Cours mis à jour pour %d titres", len(secs))
+    _refresh_fx(http)
+
+
+def _refresh_fx(http: RateLimitedClient) -> None:
+    with transaction() as c:
+        currencies = {r["currency"] for r in fetch_all(c, """
+            SELECT DISTINCT currency FROM securities UNION SELECT DISTINCT currency FROM holdings
+            UNION SELECT DISTINCT currency FROM transactions""")} | {"EUR", "CAD"}
+        last = {r["currency"]: r["d"] for r in fetch_all(c, "SELECT currency, max(date) d FROM fx_rates GROUP BY currency")}
+    today = date.today()
+    for cur in sorted(currencies - {"USD"}):
+        sym = FX_SYMBOLS.get(cur)
+        if not sym:
+            continue
+        start = (last[cur] + timedelta(days=1)) if cur in last else date(2015, 1, 1)
+        if start > today:
+            continue
+        hist = providers.yahoo_history(http, sym, start, today)
+        if not hist:
+            continue
+        with transaction() as c:
+            for d, rate in hist["closes"]:
+                c.execute(text("""INSERT INTO fx_rates (currency, date, rate_usd) VALUES (:c, :d, :r)
+                                  ON CONFLICT (currency, date) DO UPDATE SET rate_usd=EXCLUDED.rate_usd"""),
+                          {"c": cur, "d": d, "r": rate})
+
+
+# ---------------------------------------------------------------- analytique
+def load_pricebook(conn) -> PriceBook:
+    book = PriceBook()
+    series: dict[int, list] = defaultdict(list)
+    for r in conn.execute(text("SELECT security_id, date, close FROM prices ORDER BY security_id, date")):
+        series[r[0]].append((r[1], float(r[2])))
+    book.prices = dict(series)
+    book.currency = {r[0]: r[1] for r in conn.execute(text("SELECT id, currency FROM securities"))}
+    fx: dict[str, list] = defaultdict(list)
+    for r in conn.execute(text("SELECT currency, date, rate_usd FROM fx_rates ORDER BY currency, date")):
+        fx[r[0]].append((r[1], float(r[2])))
+    book.fx = dict(fx)
+    sp: dict[int, list] = defaultdict(list)
+    for r in conn.execute(text("SELECT security_id, date, ratio FROM splits ORDER BY security_id, date")):
+        sp[r[0]].append((r[1], float(r[2])))
+    book.splits = dict(sp)
+    return book
+
+
+def _f(v) -> float | None:
+    return float(v) if v is not None else None
+
+
+def compute_all() -> int:
+    with transaction() as c:
+        book = load_pricebook(c)
+        sectors = {r[0]: r[1] for r in c.execute(text("SELECT id, sector FROM securities"))}
+        person_ids = [r[0] for r in c.execute(text("SELECT id FROM persons"))]
+    for pid in person_ids:
+        with transaction() as c:
+            compute_person(c, pid, book, sectors)
+    with transaction() as c:
+        c.execute(text("""INSERT INTO job_state (key, value) VALUES ('analytics_at', now()::text)
+                          ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()"""))
+    log.info("Portefeuilles recalculés pour %d personnes", len(person_ids))
+    return len(person_ids)
+
+
+def compute_person(c, pid: int, book: PriceBook, sectors: dict[int, str | None]) -> None:
+    holdings = [Holding(r["source"], r["source_ref"], r["as_of_date"], r["security_id"], _f(r["shares"]),
+                        _f(r["value"]), r["currency"])
+                for r in fetch_all(c, """SELECT source, source_ref, as_of_date, security_id, shares, value, currency
+                                         FROM holdings WHERE person_id=:p""", p=pid)]
+    txs = [Tx(r["source"], r["tx_date"], r["tx_type"], r["security_id"], _f(r["shares"]), _f(r["price"]),
+              _f(r["amount"]), r["currency"], _f(r["shares_after"]),
+              f"{r['ownership'] or ''}|{r['nature'] or ''}", r["acquired"])
+           for r in fetch_all(c, """SELECT source, tx_date, tx_type, security_id, shares, price, amount, currency,
+                                           shares_after, ownership, raw->>'nature' AS nature,
+                                           (raw->>'acquired')::boolean AS acquired
+                                    FROM transactions WHERE person_id=:p""", p=pid)]
+    positions = compute_positions(holdings, txs, book)
+    stats = summarize(positions)
+    total = stats["total_value_usd"] or 0.0
+    c.execute(text("DELETE FROM positions WHERE person_id=:p"), {"p": pid})
+    for p in positions:
+        c.execute(text("""
+            INSERT INTO positions (person_id, security_id, shares, avg_cost_usd, cost_usd, price_usd, value_usd,
+                unrealized_usd, realized_usd, perf_pct, weight_pct, basis, as_of, first_date)
+            VALUES (:p, :s, :sh, :avg, :cost, :px, :val, :unr, :real, :perf, :w, :basis, :asof, :first)"""),
+            {"p": pid, "s": p.security_id, "sh": p.shares, "avg": p.avg_cost_usd, "cost": p.cost_usd,
+             "px": p.price_usd, "val": p.value_usd, "unr": p.unrealized_usd, "real": p.realized_usd,
+             "perf": p.perf_pct, "w": (p.value_usd / total * 100) if total else None, "basis": p.basis,
+             "asof": p.as_of, "first": p.first_date})
+    by_sector: Counter = Counter()
+    for p in positions:
+        by_sector[sectors.get(p.security_id) or "Non classé"] += p.value_usd
+    top_sector = by_sector.most_common(1)[0][0] if by_sector and total else None
+    unlisted = fetch_one(c, """
+        SELECT COALESCE(sum(h.value * COALESCE((SELECT rate_usd FROM fx_rates f WHERE f.currency=h.currency
+                                                ORDER BY date DESC LIMIT 1), CASE WHEN h.currency='USD' THEN 1 END)), 0) v
+        FROM holdings h
+        WHERE h.person_id=:p AND h.security_id IS NULL
+          AND h.as_of_date = (SELECT max(as_of_date) FROM holdings h2 WHERE h2.person_id=:p AND h2.source=h.source)""",
+        p=pid)["v"]
+    meta = fetch_one(c, """SELECT (SELECT count(*) FROM transactions WHERE person_id=:p) n,
+                                  GREATEST((SELECT max(tx_date) FROM transactions WHERE person_id=:p),
+                                           (SELECT max(as_of_date) FROM holdings WHERE person_id=:p)) last""", p=pid)
+    c.execute(text("""
+        INSERT INTO person_stats (person_id, total_value_usd, total_cost_usd, unrealized_usd, realized_usd, perf_pct,
+            n_positions, n_transactions, last_activity, top_sector, unlisted_value_usd, computed_at)
+        VALUES (:p, :tv, :tc, :u, :r, :perf, :np, :nt, :last, :top, :unl, now())
+        ON CONFLICT (person_id) DO UPDATE SET total_value_usd=EXCLUDED.total_value_usd,
+            total_cost_usd=EXCLUDED.total_cost_usd, unrealized_usd=EXCLUDED.unrealized_usd,
+            realized_usd=EXCLUDED.realized_usd, perf_pct=EXCLUDED.perf_pct, n_positions=EXCLUDED.n_positions,
+            n_transactions=EXCLUDED.n_transactions, last_activity=EXCLUDED.last_activity,
+            top_sector=EXCLUDED.top_sector, unlisted_value_usd=EXCLUDED.unlisted_value_usd, computed_at=now()"""),
+        {"p": pid, "tv": stats["total_value_usd"], "tc": stats["total_cost_usd"], "u": stats["unrealized_usd"],
+         "r": stats["realized_usd"], "perf": stats["perf_pct"], "np": stats["n_positions"], "nt": meta["n"],
+         "last": meta["last"], "top": top_sector, "unl": unlisted or 0})
+
+
+def ingest_changed_since_last_compute() -> bool:
+    with transaction() as c:
+        row = fetch_one(c, """SELECT (SELECT max(finished_at) FROM ingest_runs WHERE status='ok' AND inserted > 0) AS ingest,
+                                     (SELECT updated_at FROM job_state WHERE key='analytics_at') AS analytics""")
+    return bool(row["ingest"]) and (row["analytics"] is None or row["ingest"] > row["analytics"])

@@ -1,0 +1,18 @@
+[project]
+name = "fortuna-market"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["apscheduler>=3.10,<4"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["market"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

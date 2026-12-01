@@ -1,0 +1,40 @@
+"""Rapprochement nom de société déclaré -> titre coté (sources sans ticker : HATVP, AMF)."""
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+
+from fortuna_common.store import SecurityIn
+from fortuna_common.text import normalize_name
+
+PATH = Path(__file__).with_name("companies_eu.yaml")
+CURRENCY = {"FR": "EUR", "IT": "EUR", "US": "USD", "CA": "CAD"}
+# formes juridiques ignorées lors du rapprochement
+LEGAL = re.compile(r"\b(sa|sas|se|spa|s p a|inc|corp|plc|nv|n v|ag|group|groupe|ord|actions?|titres?)\b")
+
+
+@lru_cache
+def _companies() -> list[tuple[str, dict]]:
+    out = []
+    for c in yaml.safe_load(PATH.read_text()):
+        for a in c["alias"]:
+            out.append((normalize_name(a), c))
+    # alias les plus longs d'abord : "total energies" avant "total"
+    return sorted(out, key=lambda x: -len(x[0]))
+
+
+def match_company(declared: str) -> SecurityIn | None:
+    """'TOTALENERGIES SE' -> TTE (FR). Alias courts (axa, eni, total…) : uniquement en tête de nom,
+    pour éviter les faux positifs du type « SCI des Orangers »."""
+    n = normalize_name(declared)
+    stripped = re.sub(r"\s+", " ", LEGAL.sub(" ", n)).strip()
+    for alias, c in _companies():
+        at_start = n == alias or stripped == alias or n.startswith(alias + " ")
+        anywhere = len(alias) > 5 and re.search(rf"(^|\s){re.escape(alias)}($|\s)", n)
+        if at_start or anywhere:
+            return SecurityIn(name=c["name"], ticker=c["ticker"], country=c["country"],
+                              currency=CURRENCY[c["country"]], sector=c["sector"])
+    return None

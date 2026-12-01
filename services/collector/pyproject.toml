@@ -1,0 +1,26 @@
+[project]
+name = "fortuna-collector"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "lxml>=5.2,<6",
+  "pdfplumber>=0.11,<0.12",
+  "pyyaml>=6,<7",
+  "apscheduler>=3.10,<4",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["collector", "collector.connectors"]
+
+[tool.setuptools.package-data]
+collector = ["*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

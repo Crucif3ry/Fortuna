@@ -1,0 +1,298 @@
+// Client HTTP des microservices (via la passerelle nginx : /api -> api, /auth -> auth)
+
+export type Country = "US" | "CA" | "FR" | "IT";
+export type Category = "politician" | "investor" | "executive";
+export type TxType = "BUY" | "SELL" | "EXCHANGE" | "GRANT" | "EXERCISE" | "GIFT" | "OTHER";
+
+export interface PersonSummary {
+  id: number;
+  slug: string;
+  full_name: string;
+  category: Category;
+  country: Country;
+  role: string | null;
+  organization: string | null;
+  party: string | null;
+  photo_url: string | null;
+  total_value_usd: number;
+  total_cost_usd: number;
+  unrealized_usd: number;
+  realized_usd: number;
+  perf_pct: number | null;
+  n_positions: number;
+  n_transactions: number;
+  last_activity: string | null;
+  top_sector: string | null;
+  unlisted_value_usd: number;
+}
+
+export interface SourceInfo {
+  source: string;
+  label: string;
+  url: string | null;
+  n: number;
+  last: string | null;
+}
+
+export interface PersonDetail extends PersonSummary {
+  sources: SourceInfo[];
+}
+
+export interface Position {
+  security_id: number;
+  ticker: string | null;
+  market_symbol: string | null;
+  name: string;
+  sector: string;
+  country: string | null;
+  currency: string;
+  shares: number | null;
+  avg_cost_usd: number | null;
+  cost_usd: number | null;
+  price_usd: number | null;
+  value_usd: number;
+  unrealized_usd: number | null;
+  realized_usd: number | null;
+  perf_pct: number | null;
+  weight_pct: number | null;
+  basis: "holdings" | "transactions";
+  as_of: string | null;
+  first_date: string | null;
+}
+
+export interface SectorRow {
+  sector: string;
+  value_usd: number;
+  n_positions: number;
+  weight_pct: number;
+  n_buys: number;
+}
+
+export interface Transaction {
+  id: number;
+  tx_date: string;
+  filed_date: string | null;
+  tx_type: TxType;
+  source: string;
+  source_url: string | null;
+  shares: number | null;
+  price: number | null;
+  amount_min: number | null;
+  amount_max: number | null;
+  amount: number | null;
+  currency: string;
+  ownership: string | null;
+  asset_description: string;
+  ticker: string | null;
+  market_symbol: string | null;
+  security_name: string | null;
+  sector: string | null;
+}
+
+export interface Snapshot {
+  source: string;
+  source_ref: string;
+  as_of_date: string;
+  filed_date: string | null;
+  source_url: string | null;
+  lines: number;
+  value: number | null;
+  currency: string;
+}
+
+export interface UnlistedHolding {
+  asset_description: string;
+  shares: number | null;
+  value: number | null;
+  currency: string;
+  as_of_date: string;
+  source: string;
+  source_url: string | null;
+}
+
+export interface SecurityHit {
+  id: number;
+  ticker: string | null;
+  market_symbol: string;
+  name: string;
+  sector: string | null;
+  holders?: number;
+}
+
+export interface PersonHit {
+  slug: string;
+  full_name: string;
+  country: Country;
+  category: Category;
+  organization: string | null;
+  total_value_usd: number;
+}
+
+export interface Holder {
+  slug: string;
+  full_name: string;
+  country: Country;
+  category: Category;
+  role: string | null;
+  organization?: string | null;
+  value_usd: number;
+  shares: number | null;
+  perf_pct: number | null;
+  weight_pct: number | null;
+  as_of: string | null;
+  tickers?: string[];
+  basis?: string;
+}
+
+export interface FeedItem {
+  tx_date: string;
+  tx_type: TxType;
+  amount: number | null;
+  amount_min: number | null;
+  amount_max: number | null;
+  currency: string;
+  source: string;
+  asset_description: string;
+  ticker: string | null;
+  market_symbol: string | null;
+  security_name: string | null;
+  slug: string;
+  full_name: string;
+  country: Country;
+  category: Category;
+}
+
+export interface SecurityDetail {
+  id: number;
+  ticker: string | null;
+  market_symbol: string;
+  name: string;
+  cusip: string | null;
+  isin: string | null;
+  sector: string | null;
+  industry: string | null;
+  country: string | null;
+  currency: string;
+  last_price: { date: string; close: number } | null;
+  holders: (Holder & { shares: number | null })[];
+  transactions: {
+    tx_date: string;
+    tx_type: TxType;
+    amount: number | null;
+    amount_min: number | null;
+    amount_max: number | null;
+    shares: number | null;
+    currency: string;
+    source: string;
+    source_url: string | null;
+    slug: string;
+    full_name: string;
+    country: Country;
+  }[];
+  prices: { date: string; close: number }[];
+}
+
+export interface Overview {
+  totals: { persons: number; transactions: number; holdings: number; securities: number };
+  counts: { country: Country; category: Category; n: number }[];
+  sources: { source: string; label: string; status: string; finished_at: string | null; inserted: number; message: string | null }[];
+}
+
+export interface UserSettings {
+  currency: "USD" | "EUR" | "CAD";
+  theme: "system" | "light" | "dark";
+  default_country: "ALL" | Country;
+  hide_small_positions: boolean;
+  email_alerts: boolean;
+}
+
+export interface User {
+  id: number;
+  email: string;
+  display_name: string;
+}
+
+export interface Favorite {
+  slug: string;
+  full_name: string;
+  country: Country;
+  category: Category;
+  role: string | null;
+  organization: string | null;
+  total_value_usd: number;
+  perf_pct: number | null;
+  last_activity: string | null;
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+let authToken: string | null = null;
+export function setToken(t: string | null) {
+  authToken = t;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (init.body) headers["Content-Type"] = "application/json";
+  if (authToken && path.startsWith("/auth")) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch(path, { ...init, headers: { ...headers, ...(init.headers as Record<string, string>) } });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try {
+      const body = await res.json();
+      if (typeof body.detail === "string") msg = body.detail;
+      else if (Array.isArray(body.detail)) msg = body.detail.map((d: { msg: string }) => d.msg).join(", ");
+    } catch {
+      /* corps non JSON */
+    }
+    throw new ApiError(res.status, msg);
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json() as Promise<T>;
+}
+
+function qs(params: Record<string, string | number | undefined | null>) {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+export const api = {
+  overview: () => request<Overview>("/api/overview"),
+  persons: (p: { q?: string; country?: string; category?: string; sort?: string; limit?: number; offset?: number }) =>
+    request<{ total: number; items: PersonSummary[] }>(`/api/persons${qs(p)}`),
+  person: (slug: string) => request<PersonDetail>(`/api/persons/${encodeURIComponent(slug)}`),
+  positions: (slug: string) => request<Position[]>(`/api/persons/${encodeURIComponent(slug)}/positions`),
+  sectors: (slug: string) => request<SectorRow[]>(`/api/persons/${encodeURIComponent(slug)}/sectors`),
+  transactions: (slug: string, p: { type?: string; limit?: number; offset?: number }) =>
+    request<{ total: number; items: Transaction[]; snapshots: Snapshot[] }>(
+      `/api/persons/${encodeURIComponent(slug)}/transactions${qs(p)}`,
+    ),
+  unlisted: (slug: string) => request<UnlistedHolding[]>(`/api/persons/${encodeURIComponent(slug)}/unlisted`),
+  search: (q: string) => request<{ persons: PersonHit[]; securities: SecurityHit[] }>(`/api/search${qs({ q })}`),
+  holders: (q: string, country?: string) =>
+    request<{ securities: SecurityHit[]; holders: Holder[] }>(`/api/holders${qs({ q, country })}`),
+  security: (symbol: string) => request<SecurityDetail>(`/api/securities/${encodeURIComponent(symbol)}`),
+  recent: (p: { country?: string; type?: string; limit?: number }) => request<FeedItem[]>(`/api/transactions/recent${qs(p)}`),
+  fx: () => request<Record<string, number>>("/api/fx"),
+
+  register: (b: { email: string; password: string; display_name: string }) =>
+    request<{ token: string; user: User; settings: UserSettings }>("/auth/register", { method: "POST", body: JSON.stringify(b) }),
+  login: (b: { email: string; password: string }) =>
+    request<{ token: string; user: User; settings: UserSettings }>("/auth/login", { method: "POST", body: JSON.stringify(b) }),
+  me: () => request<{ user: User; settings: UserSettings }>("/auth/me"),
+  updateProfile: (display_name: string) =>
+    request<User>("/auth/me", { method: "PATCH", body: JSON.stringify({ display_name }) }),
+  changePassword: (current_password: string, new_password: string) =>
+    request<void>("/auth/password", { method: "PUT", body: JSON.stringify({ current_password, new_password }) }),
+  deleteAccount: () => request<void>("/auth/me", { method: "DELETE" }),
+  saveSettings: (s: UserSettings) => request<UserSettings>("/auth/settings", { method: "PUT", body: JSON.stringify(s) }),
+  favorites: () => request<Favorite[]>("/auth/favorites"),
+  addFavorite: (slug: string) => request<void>(`/auth/favorites/${encodeURIComponent(slug)}`, { method: "PUT" }),
+  removeFavorite: (slug: string) => request<void>(`/auth/favorites/${encodeURIComponent(slug)}`, { method: "DELETE" }),
+};
