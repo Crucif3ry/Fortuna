@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import os
 import time
 from collections import Counter, defaultdict
@@ -15,7 +16,7 @@ from fortuna_common.sectors import sector_from_sic
 from fortuna_common.store import market_symbol_for, merge_securities
 
 from . import providers
-from .analytics import Holding, PriceBook, Tx, compute_positions, summarize
+from .analytics import Holding, PriceBook, Tx, compute_positions, ownership_key, summarize
 
 log = logging.getLogger("market.jobs")
 FX_SYMBOLS = {"EUR": "EURUSD=X", "CAD": "CADUSD=X", "GBP": "GBPUSD=X", "CHF": "CHFUSD=X"}
@@ -32,10 +33,32 @@ def enrich(http: RateLimitedClient, budget_minutes: float | None = None) -> None
         pass
 
 
+_SUFFIX = {"inc", "incorporated", "corp", "corporation", "co", "company", "ltd", "limited", "plc", "nv", "sa",
+           "ag", "se", "lp", "llc", "the", "de", "new", "hldgs", "holdings", "group", "cl", "class", "a", "b",
+           "com", "ord", "shs"}
+
+
+def normalize_issuer(name: str) -> str:
+    """'CHUBB LIMITED' / 'Chubb Ltd' -> 'chubb' (pour rapprocher un émetteur 13F de l'index SEC)."""
+    words = re.sub(r"[^a-z0-9 ]+", " ", name.lower().replace("&", " and ")).split()
+    while words and words[-1] in _SUFFIX:
+        words.pop()
+    return " ".join(w for w in words if w != "the")
+
+
+def _name_index(http: RateLimitedClient) -> dict[str, set[str]]:
+    global _ticker_index
+    _ticker_index = _ticker_index or providers.sec_ticker_index(http)
+    idx: dict[str, set[str]] = defaultdict(set)
+    for ticker, v in _ticker_index.items():
+        idx[normalize_issuer(v["title"])].add(ticker)
+    return idx
+
+
 def _map_cusips(http: RateLimitedClient, limit: int) -> int:
     """Associe un ticker aux CUSIP (13F), les plus grosses positions d'abord. Renvoie le nombre traité."""
     with transaction() as c:
-        rows = fetch_all(c, """SELECT s.id, s.cusip FROM securities s
+        rows = fetch_all(c, """SELECT s.id, s.cusip, s.name FROM securities s
                                WHERE s.ticker IS NULL AND s.cusip IS NOT NULL
                                AND (s.enriched_at IS NULL OR s.enriched_at < now() - interval '30 days')
                                ORDER BY (SELECT max(h.value) FROM holdings h WHERE h.security_id = s.id) DESC NULLS LAST
@@ -43,6 +66,17 @@ def _map_cusips(http: RateLimitedClient, limit: int) -> int:
     if not rows:
         return 0
     mapping = providers.openfigi_map_cusips(http, [r["cusip"] for r in rows])
+    # secours : nom de l'émetteur == titre d'une société de l'index SEC (une seule action possible)
+    missing = [r for r in rows if not (mapping.get(r["cusip"]) or {}).get("ticker")]
+    if missing:
+        try:
+            names = _name_index(http)
+            for r in missing:
+                tickers = names.get(normalize_issuer(r["name"]), set())
+                if len(tickers) == 1:
+                    mapping[r["cusip"]] = {"ticker": next(iter(tickers)), "figi": None, "exchCode": "US"}
+        except Exception:  # noqa: BLE001
+            log.warning("Index SEC indisponible pour le rapprochement par nom")
     with transaction() as c:
         for r in rows:
             m = mapping.get(r["cusip"])
@@ -216,11 +250,11 @@ def compute_person(c, pid: int, book: PriceBook, sectors: dict[int, str | None])
                                          FROM holdings WHERE person_id=:p""", p=pid)]
     txs = [Tx(r["source"], r["tx_date"], r["tx_type"], r["security_id"], _f(r["shares"]), _f(r["price"]),
               _f(r["amount"]), r["currency"], _f(r["shares_after"]),
-              f"{r['ownership'] or ''}|{r['nature'] or ''}", r["acquired"])
+              ownership_key(r["ownership"], r["nature"]), r["acquired"])
            for r in fetch_all(c, """SELECT source, tx_date, tx_type, security_id, shares, price, amount, currency,
                                            shares_after, ownership, raw->>'nature' AS nature,
                                            (raw->>'acquired')::boolean AS acquired
-                                    FROM transactions WHERE person_id=:p""", p=pid)]
+                                    FROM transactions WHERE person_id=:p ORDER BY tx_date, id""", p=pid)]
     positions = compute_positions(holdings, txs, book)
     stats = summarize(positions)
     total = stats["total_value_usd"] or 0.0

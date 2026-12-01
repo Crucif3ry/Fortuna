@@ -21,6 +21,12 @@ DISPOSE = {"SELL", "GIFT"}
 EPS = 1e-6
 
 
+def ownership_key(ownership: str | None, nature: str | None) -> str:
+    """Clé de détention Form 4 : 'I' + 'By Trust' == 'I' + 'by  trust' (la casse varie d'un dépôt à l'autre)."""
+    norm = " ".join((nature or "").lower().split())
+    return f"{(ownership or '').strip().upper()}|{norm}"
+
+
 @dataclass
 class Holding:
     source: str
@@ -186,7 +192,7 @@ def _tx_positions(txs: list[Tx], book: PriceBook) -> dict[int, Position]:
         if t.security_id is not None:
             by_sec[t.security_id].append(t)
     for sid, ts in by_sec.items():
-        ts.sort(key=lambda t: t.tx_date)
+        ts.sort(key=lambda t: t.tx_date)  # tri stable : conserve l'ordre des lignes d'un même jour
         shares = cost = realized = 0.0
         last_after: dict[str, tuple[date, float]] = {}
         first_px: float | None = None

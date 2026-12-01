@@ -63,9 +63,7 @@ export function PersonPage() {
   return (
     <div className="stack">
       <header className="profile-head">
-        <div className="avatar" aria-hidden="true">
-          {person.photo_url ? <img src={person.photo_url} alt="" /> : initials(person.full_name)}
-        </div>
+        <Avatar url={person.photo_url} name={person.full_name} />
         <div className="profile-id">
           <h1>{person.full_name}</h1>
           <div className="profile-meta">
@@ -348,6 +346,15 @@ export function PersonPage() {
           ))}
         </ul>
       </Card>
+    </div>
+  );
+}
+
+function Avatar({ url, name }: { url: string | null; name: string }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="avatar" aria-hidden="true">
+      {url && !failed ? <img src={url} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : initials(name)}
     </div>
   );
 }

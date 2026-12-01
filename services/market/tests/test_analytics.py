@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from market.analytics import Holding, PriceBook, Tx, compute_positions, summarize
+from market.analytics import Holding, PriceBook, Tx, compute_positions, ownership_key, summarize
 
 
 def book(**kw) -> PriceBook:
@@ -86,3 +86,24 @@ def test_holdings_take_precedence_and_summary():
 def test_missing_price_and_quantity_is_ignored():
     txs = [Tx("us_senate", date(2024, 1, 1), "BUY", 5, None, None, 8000, "USD")]
     assert compute_positions([], txs, book()) == []
+
+
+def test_form4_ownership_key_ignores_case_and_last_line_of_day_wins():
+    assert ownership_key("I", "By Trust") == ownership_key("i ", "by  trust")
+    k_trust, k_direct = ownership_key("I", "By Trust"), ownership_key("D", None)
+    txs = [
+        Tx("sec_form4", date(2023, 3, 8), "GIFT", 1, 10, None, None, "USD", shares_after=400, ownership_key=ownership_key("I", "by Trust")),
+        Tx("sec_form4", date(2025, 12, 30), "GIFT", 1, 10, None, None, "USD", shares_after=390, ownership_key=k_trust),
+        Tx("sec_form4", date(2026, 6, 16), "EXERCISE", 1, 300, 20.0, None, "USD", shares_after=700, ownership_key=k_direct, acquired=True),
+        Tx("sec_form4", date(2026, 6, 16), "OTHER", 1, 20, 400.0, None, "USD", shares_after=680, ownership_key=k_direct, acquired=False),
+    ]
+    b = book(prices={1: [(date(2023, 3, 8), 200.0), (date(2026, 12, 1), 400.0)]})
+    (p,) = compute_positions([], txs, b)
+    assert p.shares == 390 + 680
+
+
+def test_normalize_issuer():
+    from market.jobs import normalize_issuer
+    assert normalize_issuer("CHUBB LIMITED") == normalize_issuer("Chubb Ltd") == "chubb"
+    assert normalize_issuer("Kraft Heinz Co") == normalize_issuer("Kraft Heinz Co/The") == "kraft heinz"
+    assert normalize_issuer("Procter & Gamble Co") == "procter and gamble"
