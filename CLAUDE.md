@@ -4,7 +4,7 @@ Fortuna collecte les **déclarations officielles** d'achats/ventes d'actions et 
 influentes (élus, investisseurs, dirigeants) aux **États-Unis, Canada, Royaume-Uni, France, Allemagne, Espagne
 et Italie**, les stocke dans **PostgreSQL**, calcule portefeuilles / valorisation / performance / flux, et les
 affiche dans une app web (profils avec photo et camembert, activité achats/ventes, historique, secteurs,
-recherche par nom ou par action, comptes utilisateurs avec devise et langue).
+recherche par nom ou par action, comptes utilisateurs avec devise et langue, offre **Free / Pro**).
 
 Langue du projet : **français** (commentaires, messages de log). Code et identifiants en anglais.
 Interface bilingue **FR / EN** (`services/frontend/src/i18n.ts`).
@@ -13,13 +13,14 @@ Interface bilingue **FR / EN** (`services/frontend/src/i18n.ts`).
 
 ```
 gateway (nginx + React build)  :8080   /api/* -> api:8000   /auth/* -> auth:8001   /* -> SPA
-api            services/api        FastAPI, lecture seule (profils, positions, secteurs, recherche, détenteurs)
-auth           services/auth       FastAPI, comptes (argon2 + JWT HS256), réglages, personnes suivies
+api            services/api        FastAPI, lecture seule (profils, positions, secteurs, recherche, détenteurs) + limites
+                                   du plan (JWT ou X-API-Key), export CSV, surperformance, vue Insiders
+auth           services/auth       FastAPI, comptes (argon2 + JWT HS256), réglages, suivis, plan, alertes, clés API
 collector-us   services/collector  SOURCES=us_house,us_senate,us_oge   (STOCK Act, OGE 278-T : Président, ministres)
 collector-sec  services/collector  SOURCES=sec_13f,sec_form4            (SEC EDGAR)
 collector-eu   services/collector  SOURCES=fr_hatvp,uk_parliament,de_bafin,es_cnmv[,fr_amf]
 market         services/market     OpenFIGI (CUSIP/ISIN), secteurs SEC, cours Yahoo/Stooq, change BCE, splits,
-                                   calcul, photos (Wikidata + sources officielles, mises en cache en base)
+                                   calcul, indices de référence, photos (job à part), envoi des alertes
 migrate        image market        applique db/migrations/*.sql puis s'arrête
 postgres       postgres:16
 common         services/common     package partagé fortuna_common (config, DB, HTTP rate-limité, store)
@@ -54,6 +55,24 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   quantité STOCK Act = milieu de fourchette ÷ cours du jour ; Form 4 : `shares_after` fait foi.
 - Quantités ramenées à la base actuelle via `splits`. La photo prime sur les transactions pour un même titre.
 
+### Offre Free / Pro (`fortuna_common/access.py`)
+- Plan dans `users.plan` (free | pro). L'API identifie le visiteur par `Authorization: Bearer` (même `JWT_SECRET`
+  que auth) ou `X-API-Key` (empreinte SHA-256 dans `api_keys`, Pro seulement) ; anonyme ou jeton invalide = gratuit.
+- **Gratuit** : opérations des `FREE_HISTORY_DAYS`=30 derniers jours seulement (`history_cutoff` : les plus anciennes
+  ne sont **jamais envoyées**, seulement leur nombre `locked` → lignes floutées factices côté UI), `FREE_POSITIONS`=10
+  lignes de portefeuille (reste agrégé `locked_value_usd`), dernière photo 13F/HATVP seulement. Agrégats (KPI de flux,
+  graphique mensuel, secteurs) visibles par tous.
+- **Pro** (sinon HTTP 402 `{"code": "pro_required"}`) : historique complet, `/persons/{slug}/export.csv`
+  (`kind=positions|transactions`, cellules neutralisées contre l'injection de formules), `/persons/{slug}/performance`
+  (portefeuille actuel rétropolé à poids fixes vs indice `benchmark_prices`, base 100, `rebased_index`),
+  `/insiders` (Form 4 / BaFin / CNMV / AMF par secteur + consensus = ≥ 2 dirigeants acheteurs sans vente nette),
+  alertes `/auth/alerts` (e-mail SMTP, webhook Discord restreint à discord.com + test, SMS Twilio ; envoi par
+  `market/alerts.py` toutes les `ALERTS_EVERY_MINUTES`), console développeur `/auth/api-keys` (clé montrée une fois).
+- `BILLING_MODE=simulation` : `PUT /auth/plan` bascule librement (toggle Free/Pro de l'en-tête). Brancher un vrai
+  paiement = mettre à jour `users.plan` depuis le webhook du prestataire et passer `BILLING_MODE` à autre chose.
+- Compte de démo `admin` / `admin` (Pro, `is_admin`) créé au démarrage d'auth si `DEMO_ADMIN=true` (défaut du
+  compose) : **`DEMO_ADMIN=false` en production**. La connexion accepte l'e-mail ou l'identifiant (`users.username`).
+
 ## Sources (gratuites, publiques, officielles)
 
 | Source | Connecteur | Données | Remarques |
@@ -77,7 +96,8 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
 - Royaume-Uni : pas de source gratuite pour les dirigeants (RNS payant). Allemagne / Espagne : les déclarations
   de patrimoine des élus (Bundestag, Congreso) ne sont pas exploitables (PDF/HTML sans actions cotées) → on
   couvre les dirigeants via BaFin et CNMV.
-- Photos : source officielle si disponible (UK Parliament, HATVP → Assemblée/Sénat, Congrès US via les listes
+- Photos : job planifié **à part du pipeline** (`photos_job`, au démarrage puis toutes les `PHOTOS_EVERY_MINUTES`)
+  pour qu'elles arrivent sans attendre l'enrichissement/les cours. Source officielle si disponible (UK Parliament, HATVP → Assemblée/Sénat, Congrès US via les listes
   officielles Clerk/Senate + `bioguide.congress.gov/photo/{id}.jpg`), sinon portrait Wikidata P18 (Wikimedia Commons), validé
   par catégorie/pays (`photos.pick_entity`) ; personnes morales (`persons.is_entity`) sans photo. Les images
   sont téléchargées une fois, recadrées en vignette carrée 320 px (Pillow), stockées (`photos.cache_photos`, table
@@ -133,6 +153,9 @@ npm run typecheck
   `orgLabel`). Profils `activity` (seulement des opérations) : KPI de flux + graphique mensuel achats/ventes. Graphiques : palette catégorielle
   `--series-1..8` dans l'ordre (validée daltonisme), au-delà de 8 → « Autres » ; type d'opération toujours
   icône + libellé, jamais la couleur seule. Thèmes clair/sombre via `data-theme` sur `<html>`.
+- Fonction Pro : dépendance `require_pro` (api et auth) côté serveur, jamais un simple masquage UI ; côté UI
+  `useSession().isPro`, composants `components/pro.tsx` (`LockedRows`, `ProTeaser`, `ExportMenu`, `AlertButton`,
+  `PlanToggle`) ; les pages rechargent leurs données quand `plan` change.
 - Auth : JWT `Authorization: Bearer`, `JWT_SECRET` ≥ 32 caractères obligatoire ; mots de passe argon2 ;
   limitation des tentatives (nginx + mémoire du service).
 - Les performances sont des **estimations** (fourchettes STOCK Act) : toujours le signaler dans l'UI.

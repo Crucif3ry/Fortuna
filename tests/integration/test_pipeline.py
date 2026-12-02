@@ -157,9 +157,33 @@ def monkeypatch_module():
     mp.undo()
 
 
+def _user(email: str, plan: str) -> int:
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+
+    with transaction() as c:
+        return c.execute(text("""INSERT INTO users (email, password_hash, display_name, plan) VALUES (:e, 'x', 'T', :p)
+                                 ON CONFLICT (email) DO UPDATE SET plan = EXCLUDED.plan RETURNING id"""),
+                         {"e": email, "p": plan}).scalar_one()
+
+
+def _bearer(uid: int) -> dict:
+    import jwt
+
+    return {"Authorization": "Bearer " + jwt.encode({"sub": str(uid)}, "x" * 40, algorithm="HS256")}
+
+
 @pytest.fixture(scope="module")
 def api(pipeline):
+    """Client Pro : les tests de contenu voient l'historique complet (les limites gratuites sont testées à part)."""
     from app.main import app as api_app  # services/api
+
+    return TestClient(api_app, headers=_bearer(_user("pro@example.org", "pro")))
+
+
+@pytest.fixture(scope="module")
+def api_free(pipeline):
+    from app.main import app as api_app
 
     return TestClient(api_app)
 
@@ -197,7 +221,7 @@ def test_13f_profile(api):
     slug = "test-investor"
     p = api.get(f"/persons/{slug}").json()
     assert p["n_positions"] == 2 and p["total_value_usd"] > 0 and p["perf_pct"] is not None
-    pos = {x["ticker"]: x for x in api.get(f"/persons/{slug}/positions").json()}
+    pos = {x["ticker"]: x for x in api.get(f"/persons/{slug}/positions").json()["items"]}
     assert set(pos) == {"AAPL", "NVDA"}
     assert pos["AAPL"]["shares"] == 150
     assert pos["AAPL"]["cost_usd"] == pytest.approx(100 * 170 + 50 * 210)
@@ -229,12 +253,12 @@ def test_stock_act_profile(api):
     assert {t["tx_type"] for t in tx["items"]} == {"BUY", "SELL"}
     buys = api.get("/persons/jane-example/transactions", params={"type": "BUY"}).json()
     assert all(t["tx_type"] == "BUY" for t in buys["items"])
-    pos = {x["ticker"]: x for x in api.get("/persons/jane-example/positions").json()}
+    pos = {x["ticker"]: x for x in api.get("/persons/jane-example/positions").json()["items"]}
     assert "GOOGL" in pos and pos["GOOGL"]["basis"] == "transactions"
 
 
 def test_hatvp_profile_eur(api):
-    pos = {x["ticker"]: x for x in api.get("/persons/claire-exemple/positions").json()}
+    pos = {x["ticker"]: x for x in api.get("/persons/claire-exemple/positions").json()["items"]}
     assert set(pos) == {"TTE", "MC"}
     assert pos["TTE"]["cost_usd"] == pytest.approx(4520 * 1.10)
     unlisted = api.get("/persons/claire-exemple/unlisted").json()
@@ -333,3 +357,162 @@ def test_manual_photo_import(api, tmp_path):
     r = api.get("/persons/test-investor/photo")
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
     assert api.get("/persons/test-investor").json()["photo_url"] == "/api/persons/test-investor/photo"
+
+
+def test_free_plan_limits(api, api_free):
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+
+    # une opération récente (dans les 30 jours) visible en gratuit, les anciennes verrouillées
+    with transaction() as c:
+        pid, sid = c.execute(text("""SELECT t.person_id, t.security_id FROM transactions t JOIN persons p ON p.id = t.person_id
+                                     WHERE p.slug = 'jane-example' AND t.security_id IS NOT NULL LIMIT 1""")).first()
+        c.execute(text("""INSERT INTO transactions (person_id, security_id, source, source_ref, tx_date, tx_type, asset_description,
+                                                    amount_min, amount_max, currency)
+                          VALUES (:p, :s, 'us_house', 'recent-test', current_date - 3, 'BUY', 'recent-test', 1001, 15000, 'USD')"""),
+                     {"p": pid, "s": sid})
+    pro = api.get("/persons/jane-example/transactions").json()
+    free = api_free.get("/persons/jane-example/transactions").json()
+    assert pro["locked"] == 0 and pro["history_days"] is None
+    assert free["history_days"] == 30 and free["total"] == 1 and len(free["items"]) == 1
+    assert free["locked"] == pro["total"] - 1 > 0
+    assert all(date.fromisoformat(t["tx_date"]) >= date.today() - timedelta(days=30) for t in free["items"])
+    assert all(date.fromisoformat(t["tx_date"]) >= date.today() - timedelta(days=30)
+               for t in api_free.get("/transactions/recent").json())
+    assert api_free.get("/plan").json()["plan"] == "free" and api.get("/plan").json()["plan"] == "pro"
+
+    # fonctions Pro : 402 en gratuit
+    for url in ("/persons/test-investor/export.csv", "/persons/test-investor/performance", "/insiders"):
+        r = api_free.get(url)
+        assert r.status_code == 402 and r.json()["detail"]["code"] == "pro_required", url
+    csv_text = api.get("/persons/jane-example/export.csv", params={"kind": "transactions"}).text
+    assert csv_text.lstrip("\ufeff").startswith("tx_date;") and "recent-test" in csv_text and csv_text.count("\n") == pro["total"] + 1
+    assert api.get("/persons/test-investor/export.csv").headers["content-type"].startswith("text/csv")
+    ins = api.get("/insiders", params={"days": 180})
+    assert ins.status_code == 200 and ins.json()["days"] == 180
+    assert api.get("/insiders", params={"days": 1000}).status_code == 422
+
+    # troncature du portefeuille en gratuit
+    with transaction() as c:
+        pid = c.execute(text("SELECT id FROM persons WHERE slug='test-investor'")).scalar_one()
+        secs = [c.execute(text("""INSERT INTO securities (name, market_symbol) VALUES (:n, :n)
+                                     ON CONFLICT (market_symbol) DO UPDATE SET name = EXCLUDED.name RETURNING id"""),
+                          {"n": f"ZZTEST{i}"}).scalar_one() for i in range(12)]
+        for i, s in enumerate(secs):
+            c.execute(text("""INSERT INTO positions (person_id, security_id, shares, value_usd, cost_usd, basis)
+                              VALUES (:p, :s, 1, :v, :v, 'holdings') ON CONFLICT (person_id, security_id)
+                              DO UPDATE SET value_usd = EXCLUDED.value_usd"""), {"p": pid, "s": s, "v": 1000 + i})
+    full = api.get("/persons/test-investor/positions").json()
+    cut = api_free.get("/persons/test-investor/positions").json()
+    assert full["locked"] == 0 and len(full["items"]) >= 12
+    assert len(cut["items"]) == 10 and cut["locked"] == len(full["items"]) - 10
+    assert abs(cut["locked_value_usd"] - sum(x["value_usd"] for x in full["items"][10:])) < 1e-6
+
+
+def test_api_key_grants_pro(api_free):
+    from fortuna_common.access import new_api_key
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+
+    key, prefix, digest = new_api_key()
+    uid = _user("dev@example.org", "pro")
+    with transaction() as c:
+        c.execute(text("INSERT INTO api_keys (user_id, name, prefix, key_hash) VALUES (:u, 'ci', :p, :h)"),
+                  {"u": uid, "p": prefix, "h": digest})
+    assert api_free.get("/plan", headers={"X-API-Key": key}).json() == {
+        "plan": "pro", "via": "api_key", "free_history_days": 30, "free_positions": 10}
+    assert api_free.get("/insiders", headers={"X-API-Key": key}).status_code == 200
+    assert api_free.get("/insiders", headers={"X-API-Key": key + "x"}).status_code == 402
+    with transaction() as c:
+        c.execute(text("UPDATE api_keys SET revoked_at = now() WHERE key_hash = :h"), {"h": digest})
+    assert api_free.get("/insiders", headers={"X-API-Key": key}).status_code == 402
+
+
+def test_rebased_index():
+    from app.main import rebased_index
+
+    d0 = date(2025, 1, 1)
+    days = [d0 + timedelta(days=i) for i in range(3)]
+    series = {1: [(d0, 10.0), (days[2], 20.0)], 2: [(d0, 50.0), (days[1], 25.0)], 3: [(d0 + timedelta(days=30), 5.0)]}
+    vals, cov = rebased_index(days, series, {1: 300.0, 2: 100.0, 3: 100.0}, d0)
+    assert vals[0] == pytest.approx(100.0)
+    assert vals[1] == pytest.approx(0.75 * 100 + 0.25 * 50)   # ligne 2 divisée par deux
+    assert vals[2] == pytest.approx(0.75 * 200 + 0.25 * 50)
+    assert cov == pytest.approx(80.0)  # la ligne 3 (pas de cours au départ) est exclue
+
+
+def test_auth_pro_features(pipeline, api_free, monkeypatch):
+    import sys
+
+    from fortuna_common import notify
+
+    mod = sys.modules["auth_main"]  # chargé par test_auth_flow
+    monkeypatch.setenv("DEMO_ADMIN", "true")
+    mod.seed_demo_admin()
+    mod.seed_demo_admin()  # idempotent
+    c = TestClient(mod.app)
+    r = c.post("/login", json={"email": "admin", "password": "admin"})
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["plan"] == "pro" and r.json()["user"]["is_admin"] is True
+    admin = {"Authorization": f"Bearer {r.json()['token']}"}
+
+    tok = c.post("/register", json={"email": "bob@example.org", "password": "motdepasse1", "display_name": "Bob"}).json()
+    assert tok["user"]["plan"] == "free"
+    h = {"Authorization": f"Bearer {tok['token']}"}
+    # gratuit : alertes et clés API refusées
+    assert c.put("/alerts/test-investor", json={"by_email": True}, headers=h).status_code == 402
+    assert c.post("/api-keys", json={"name": "x"}, headers=h).status_code == 402
+    # bascule simulée vers Pro : l'API applique immédiatement le nouveau plan
+    assert c.put("/plan", json={"plan": "pro"}, headers=h).json()["plan"] == "pro"
+    assert api_free.get("/plan", headers=h).json()["plan"] == "pro"
+    assert c.get("/me", headers=h).json()["user"]["plan"] == "pro"
+
+    hook = "https://discord.com/api/webhooks/123456789012345678/" + "a" * 68
+    assert c.put("/alerts/test-investor", json={"by_email": False, "discord_webhook": "https://evil.example/x"},
+                 headers=h).status_code == 422
+    assert c.put("/alerts/test-investor", json={"by_email": False, "sms_number": "0612"}, headers=h).status_code == 422
+    assert c.put("/alerts/test-investor", json={"by_email": False}, headers=h).status_code == 422
+    r = c.put("/alerts/test-investor", json={"by_email": True, "discord_webhook": hook, "sms_number": "+33 6 12 34 56 78"},
+              headers=h)
+    assert r.status_code == 200 and r.json()["sms_number"] == "+33612345678"
+    assert [a["slug"] for a in c.get("/alerts", headers=h).json()["alerts"]] == ["test-investor"]
+    sent = []
+    monkeypatch.setattr(notify, "send_discord", lambda url, msg: sent.append((url, msg)))
+    assert c.post("/alerts/test-discord", json={"webhook": hook}, headers=h).json() == {"ok": True}
+    assert sent and sent[0][0] == hook
+    assert c.post("/alerts/test-discord", json={"webhook": "http://169.254.169.254/latest"}, headers=h).status_code == 422
+
+    # alertes : une nouvelle opération est envoyée une seule fois, e-mail/SMS sans fournisseur = not_configured
+    from fortuna_common.db import fetch_all, transaction
+    from market import alerts
+    from sqlalchemy import text
+
+    with transaction() as cx:
+        cx.execute(text("UPDATE user_alerts SET last_checked_at = now() - interval '1 minute'"))
+        pid = cx.execute(text("SELECT id FROM persons WHERE slug='test-investor'")).scalar_one()
+        cx.execute(text("""INSERT INTO transactions (person_id, source, source_ref, tx_date, tx_type, asset_description,
+                                                     amount, currency) VALUES (:p, 'sec_form4', 'alert-test', current_date,
+                                                     'BUY', 'Test Corp', 50000, 'USD')"""), {"p": pid})
+    sent.clear()
+    monkeypatch.setattr(notify, "send_discord", lambda url, msg: sent.append(msg))
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    assert alerts.dispatch() == 1
+    assert len(sent) == 1 and "Test Corp" in sent[0] and "▲ Achat" in sent[0]
+    assert alerts.dispatch() == 0  # déjà envoyée
+    with transaction() as cx:
+        st = {r["channel"]: r["status"] for r in fetch_all(cx, "SELECT channel, status FROM alert_deliveries")}
+    assert st == {"email": "not_configured", "discord": "sent", "sms": "not_configured"}
+
+    # console développeur : la clé n'est montrée qu'une fois, donne l'accès Pro à l'API, révocable
+    k = c.post("/api-keys", json={"name": "script"}, headers=h).json()
+    assert k["key"].startswith("ftn_") and k["prefix"] == k["key"][:12]
+    listed = c.get("/api-keys", headers=h).json()
+    assert len(listed) == 1 and "key" not in listed[0] and "key_hash" not in listed[0]
+    assert api_free.get("/insiders", headers={"X-API-Key": k["key"]}).status_code == 200
+    assert c.delete(f"/api-keys/{k['id']}", headers=admin).status_code == 204  # clé d'un autre : sans effet
+    assert api_free.get("/insiders", headers={"X-API-Key": k["key"]}).status_code == 200
+    assert c.delete(f"/api-keys/{k['id']}", headers=h).status_code == 204
+    assert api_free.get("/insiders", headers={"X-API-Key": k["key"]}).status_code == 402
+    # retour au gratuit : les alertes cessent (dispatch ne traite que les comptes Pro)
+    assert c.put("/plan", json={"plan": "free"}, headers=h).json()["plan"] == "free"
+    assert api_free.get("/insiders", headers=h).status_code == 402

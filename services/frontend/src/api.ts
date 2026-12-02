@@ -222,6 +222,7 @@ export interface SecurityDetail {
     country: Country;
   }[];
   prices: { date: string; close: number }[];
+  locked: number;
 }
 
 export interface Overview {
@@ -239,10 +240,105 @@ export interface UserSettings {
   language: "fr" | "en";
 }
 
+export type Plan = "free" | "pro";
+
 export interface User {
   id: number;
   email: string;
   display_name: string;
+  plan: Plan;
+  username?: string | null;
+  is_admin?: boolean;
+}
+
+export interface Paged<T> {
+  items: T[];
+  locked: number;
+}
+
+export interface PositionsResult extends Paged<Position> {
+  locked_value_usd: number;
+}
+
+export interface TxResult extends Paged<Transaction> {
+  total: number;
+  snapshots: Snapshot[];
+  locked_snapshots: number;
+  history_days: number | null;
+}
+
+export interface Performance {
+  period: "1y" | "3y" | "5y";
+  benchmark: string;
+  benchmark_label: string;
+  benchmarks: Record<string, string>;
+  points: { date: string; portfolio: number | null; benchmark: number | null }[];
+  portfolio_return_pct: number | null;
+  benchmark_return_pct: number | null;
+  excess_pct: number | null;
+  coverage_pct: number;
+}
+
+export interface Insiders {
+  days: number;
+  min_insiders: number;
+  sectors: { sector: string; n_buys: number; n_sells: number; n_buyers: number; buy_usd: number; sell_usd: number }[];
+  consensus: {
+    ticker: string | null;
+    market_symbol: string | null;
+    name: string;
+    sector: string;
+    country: string | null;
+    n_buyers: number;
+    n_sellers: number;
+    buy_usd: number;
+    sell_usd: number;
+    last_buy: string;
+    buyers: string[];
+  }[];
+  recent: {
+    tx_date: string;
+    tx_type: TxType;
+    amount_usd: number | null;
+    ticker: string | null;
+    market_symbol: string | null;
+    name: string;
+    sector: string;
+    slug: string;
+    full_name: string;
+    photo_url: string | null;
+    country: Country;
+    role: string | null;
+    organization: string | null;
+  }[];
+}
+
+export interface AlertConfig {
+  by_email: boolean;
+  discord_webhook: string | null;
+  sms_number: string | null;
+  only_buys: boolean;
+}
+
+export interface AlertRow extends AlertConfig {
+  slug: string;
+  full_name: string;
+  country: Country;
+  category: Category;
+  photo_url: string | null;
+  created_at: string;
+  last_checked_at: string;
+  deliveries: { channel: string; status: string; detail: string | null; n_transactions: number; created_at: string }[] | null;
+}
+
+export interface ApiKey {
+  id: number;
+  name: string;
+  prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  key?: string;
 }
 
 export interface Favorite {
@@ -259,8 +355,12 @@ export interface Favorite {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public code?: string) {
     super(message);
+  }
+  /** Fonction réservée au plan Pro (HTTP 402) */
+  get proRequired() {
+    return this.status === 402;
   }
 }
 
@@ -272,21 +372,42 @@ export function setToken(t: string | null) {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (init.body) headers["Content-Type"] = "application/json";
-  if (authToken && path.startsWith("/auth")) headers.Authorization = `Bearer ${authToken}`;
+  // le jeton accompagne aussi /api : l'API y lit le plan (Free / Pro) du visiteur
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
   const res = await fetch(path, { ...init, headers: { ...headers, ...(init.headers as Record<string, string>) } });
   if (!res.ok) {
     let msg = res.statusText;
+    let code: string | undefined;
     try {
       const body = await res.json();
       if (typeof body.detail === "string") msg = body.detail;
       else if (Array.isArray(body.detail)) msg = body.detail.map((d: { msg: string }) => d.msg).join(", ");
+      else if (body.detail && typeof body.detail === "object") {
+        msg = body.detail.message ?? msg;
+        code = body.detail.code;
+      }
     } catch {
       /* corps non JSON */
     }
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, code);
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
+}
+
+/** Téléchargement authentifié (export CSV) : le navigateur enregistre le fichier renvoyé. */
+async function download(path: string, fallbackName: string) {
+  const res = await fetch(path, { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} });
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function qs(params: Record<string, string | number | undefined | null>) {
@@ -301,12 +422,10 @@ export const api = {
   persons: (p: { q?: string; country?: string; category?: string; sort?: string; limit?: number; offset?: number }) =>
     request<{ total: number; items: PersonSummary[] }>(`/api/persons${qs(p)}`),
   person: (slug: string) => request<PersonDetail>(`/api/persons/${encodeURIComponent(slug)}`),
-  positions: (slug: string) => request<Position[]>(`/api/persons/${encodeURIComponent(slug)}/positions`),
+  positions: (slug: string) => request<PositionsResult>(`/api/persons/${encodeURIComponent(slug)}/positions`),
   sectors: (slug: string) => request<SectorRow[]>(`/api/persons/${encodeURIComponent(slug)}/sectors`),
   transactions: (slug: string, p: { type?: string; limit?: number; offset?: number }) =>
-    request<{ total: number; items: Transaction[]; snapshots: Snapshot[] }>(
-      `/api/persons/${encodeURIComponent(slug)}/transactions${qs(p)}`,
-    ),
+    request<TxResult>(`/api/persons/${encodeURIComponent(slug)}/transactions${qs(p)}`),
   activity: (slug: string) => request<Activity>(`/api/persons/${encodeURIComponent(slug)}/activity`),
   unlisted: (slug: string) => request<UnlistedHolding[]>(`/api/persons/${encodeURIComponent(slug)}/unlisted`),
   search: (q: string) => request<{ persons: PersonHit[]; securities: SecurityHit[] }>(`/api/search${qs({ q })}`),
@@ -315,6 +434,11 @@ export const api = {
   security: (symbol: string) => request<SecurityDetail>(`/api/securities/${encodeURIComponent(symbol)}`),
   recent: (p: { country?: string; type?: string; limit?: number }) => request<FeedItem[]>(`/api/transactions/recent${qs(p)}`),
   fx: () => request<Record<string, number | string | null>>("/api/fx"),
+  performance: (slug: string, period: string, benchmark?: string) =>
+    request<Performance>(`/api/persons/${encodeURIComponent(slug)}/performance${qs({ period, benchmark })}`),
+  insiders: (p: { days?: number; country?: string }) => request<Insiders>(`/api/insiders${qs(p)}`),
+  exportCsv: (slug: string, kind: "positions" | "transactions") =>
+    download(`/api/persons/${encodeURIComponent(slug)}/export.csv${qs({ kind })}`, `fortuna-${slug}-${kind}.csv`),
 
   register: (b: { email: string; password: string; display_name: string }) =>
     request<{ token: string; user: User; settings: UserSettings }>("/auth/register", { method: "POST", body: JSON.stringify(b) }),
@@ -330,4 +454,14 @@ export const api = {
   favorites: () => request<Favorite[]>("/auth/favorites"),
   addFavorite: (slug: string) => request<void>(`/auth/favorites/${encodeURIComponent(slug)}`, { method: "PUT" }),
   removeFavorite: (slug: string) => request<void>(`/auth/favorites/${encodeURIComponent(slug)}`, { method: "DELETE" }),
+  setPlan: (plan: Plan) => request<User>("/auth/plan", { method: "PUT", body: JSON.stringify({ plan }) }),
+  alerts: () => request<{ alerts: AlertRow[]; channels: { email: boolean; sms: boolean; discord: boolean } }>("/auth/alerts"),
+  saveAlert: (slug: string, a: AlertConfig) =>
+    request<AlertConfig>(`/auth/alerts/${encodeURIComponent(slug)}`, { method: "PUT", body: JSON.stringify(a) }),
+  deleteAlert: (slug: string) => request<void>(`/auth/alerts/${encodeURIComponent(slug)}`, { method: "DELETE" }),
+  testDiscord: (webhook: string) =>
+    request<{ ok: boolean }>("/auth/alerts/test-discord", { method: "POST", body: JSON.stringify({ webhook }) }),
+  apiKeys: () => request<ApiKey[]>("/auth/api-keys"),
+  createApiKey: (name: string) => request<ApiKey>("/auth/api-keys", { method: "POST", body: JSON.stringify({ name }) }),
+  revokeApiKey: (id: number) => request<void>(`/auth/api-keys/${id}`, { method: "DELETE" }),
 };

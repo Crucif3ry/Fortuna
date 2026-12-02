@@ -32,7 +32,7 @@ export function PersonFigure({ p }: { p: PersonSummary }) {
 }
 
 export function Home() {
-  const { settings, user, money, t, lang } = useSession();
+  const { settings, user, money, t, lang, plan } = useSession();
   const [country, setCountry] = useState<CountryF>(settings.default_country);
   const [category, setCategory] = useState<CategoryF>("ALL");
   const [sort, setSort] = useState<SortF>("value");
@@ -62,7 +62,7 @@ export function Home() {
 
   useEffect(() => {
     api.recent({ country: country === "ALL" ? undefined : country, limit: 15 }).then(setFeed).catch(() => setFeed([]));
-  }, [country]);
+  }, [country, plan]);
 
   useEffect(() => {
     api.overview().then(setOverview).catch(() => undefined);

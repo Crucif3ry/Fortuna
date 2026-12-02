@@ -5,13 +5,13 @@ import {
   ApiError,
   type Activity,
   type PersonDetail,
-  type Position,
+  type PositionsResult,
   type SectorRow,
-  type Snapshot,
-  type Transaction,
+  type TxResult,
   type UnlistedHolding,
 } from "../api";
-import { ActivityChart, FlowBars, PortfolioPie, SectorBars } from "../components/charts";
+import { ActivityChart, FlowBars, PerformanceChart, PortfolioPie, SectorBars } from "../components/charts";
+import { AlertButton, ExportMenu, LockedRows, ProBadge, ProTeaser } from "../components/pro";
 import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, TxBadge } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { orgLabel, roleLabel, sectorLabel } from "../i18n";
@@ -22,14 +22,14 @@ type TxFilter = "ALL" | "BUY" | "SELL";
 
 export function PersonPage() {
   const { slug = "" } = useParams();
-  const { money, user, favorites, toggleFavorite, settings, t, lang } = useSession();
+  const { money, user, favorites, toggleFavorite, settings, t, lang, plan, isPro } = useSession();
   const [person, setPerson] = useState<PersonDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [positions, setPositions] = useState<Position[] | null>(null);
+  const [posRes, setPosRes] = useState<PositionsResult | null>(null);
   const [sectors, setSectors] = useState<SectorRow[]>([]);
   const [activity, setActivity] = useState<Activity | null>(null);
   const [unlisted, setUnlisted] = useState<UnlistedHolding[]>([]);
-  const [txs, setTxs] = useState<{ total: number; items: Transaction[]; snapshots: Snapshot[] } | null>(null);
+  const [txs, setTxs] = useState<TxResult | null>(null);
   const [txFilter, setTxFilter] = useState<TxFilter>("ALL");
   const [txPage, setTxPage] = useState(0);
   const [sortKey, setSortKey] = useState<SortKey>("value_usd");
@@ -40,26 +40,28 @@ export function PersonPage() {
   useEffect(() => {
     setPerson(null);
     setError(null);
-    setPositions(null);
+    setPosRes(null);
     setActivity(null);
     api
       .person(slug)
       .then(setPerson)
       .catch((e) => setError(e instanceof ApiError && e.status === 404 ? "notFound" : "error"));
-    api.positions(slug).then(setPositions).catch(() => setPositions([]));
+    api.positions(slug).then(setPosRes).catch(() => setPosRes({ items: [], locked: 0, locked_value_usd: 0 }));
     api.sectors(slug).then(setSectors).catch(() => setSectors([]));
     api.activity(slug).then(setActivity).catch(() => setActivity({ monthly: [], top: [], sectors: [], n_traded: 0 }));
     api.unlisted(slug).then(setUnlisted).catch(() => setUnlisted([]));
-  }, [slug]);
+  }, [slug, plan]); // le plan change ce que l'API renvoie (limites du gratuit)
 
-  useEffect(() => setTxPage(0), [txFilter, slug]);
+  useEffect(() => setTxPage(0), [txFilter, slug, plan]);
   useEffect(() => {
     setTxs(null);
     api
       .transactions(slug, { type: txFilter === "ALL" ? undefined : txFilter, limit: TX_PAGE, offset: txPage * TX_PAGE })
       .then(setTxs)
-      .catch(() => setTxs({ total: 0, items: [], snapshots: [] }));
-  }, [slug, txFilter, txPage]);
+      .catch(() => setTxs({ total: 0, items: [], snapshots: [], locked: 0, locked_snapshots: 0, history_days: null }));
+  }, [slug, txFilter, txPage, plan]);
+
+  const positions = posRes?.items ?? null;
 
   const shown = useMemo(() => {
     if (!positions) return [];
@@ -117,6 +119,8 @@ export function PersonPage() {
           </div>
         </div>
         <div className="profile-actions">
+          <AlertButton slug={person.slug} name={person.full_name} />
+          <ExportMenu slug={person.slug} />
           {user ? (
             <button className={`btn ${isFav ? "btn-ghost" : "btn-primary"}`} onClick={() => toggleFavorite(person.slug)}>
               {isFav ? t("person.following") : t("person.follow")}
@@ -235,7 +239,13 @@ export function PersonPage() {
       {(!isActivity || (positions && positions.length > 0)) && (
         <div className="grid-2">
           <Card title={isActivity ? t("person.portfolioRebuilt") : t("person.portfolio")}>
-            {!positions ? <Loading /> : positions.length === 0 ? <Empty>{t("person.noPositions")}</Empty> : <PortfolioPie positions={positions} />}
+            {!positions ? (
+              <Loading />
+            ) : positions.length === 0 ? (
+              <Empty>{t("person.noPositions")}</Empty>
+            ) : (
+              <PortfolioPie positions={positions} lockedValue={posRes?.locked_value_usd} lockedCount={posRes?.locked} />
+            )}
           </Card>
           <Card title={t("person.sectors")}>
             {sectors.length === 0 ? <Empty>{t("person.noSectors")}</Empty> : <SectorBars sectors={sectors} />}
@@ -243,6 +253,15 @@ export function PersonPage() {
           </Card>
         </div>
       )}
+
+      {positions && positions.length > 0 &&
+        (isPro ? (
+          <Card title={<>{t("perf.title")} <ProBadge /></>} subtitle={t("perf.subtitle", { b: "S&P 500 / CAC 40 / DAX…" })}>
+            <PerformanceChart slug={person.slug} />
+          </Card>
+        ) : (
+          <ProTeaser title={t("perf.title")} text={t("perf.teaser")} />
+        ))}
 
       {positions && positions.length > 0 && (
         <Card
@@ -304,6 +323,9 @@ export function PersonPage() {
               </tbody>
             </table>
           </div>
+          {posRes && posRes.locked > 0 && (
+            <LockedRows message={t("pro.lockedPositions", { n: posRes.locked, v: money(posRes.locked_value_usd, true) })} cols={6} rows={2} />
+          )}
           {shown.length > POS_LIMIT && (
             <button type="button" className="btn btn-ghost show-all" onClick={() => setShowAll(!showAll)}>
               {showAll ? t("person.showLess") : t("person.showAll", { n: shown.length })}
@@ -316,6 +338,7 @@ export function PersonPage() {
 
       <Card
         title={t("person.history")}
+        subtitle={txs?.history_days ? t("pro.freeHistory") : undefined}
         actions={
           <Segmented<TxFilter>
             label={t("person.history")}
@@ -332,7 +355,7 @@ export function PersonPage() {
         {!txs ? (
           <Loading />
         ) : txs.items.length === 0 ? (
-          <Empty>{txFilter === "ALL" ? t("person.noTx") : t("person.noTxType")}</Empty>
+          txs.locked > 0 ? null : <Empty>{txFilter === "ALL" ? t("person.noTx") : t("person.noTxType")}</Empty>
         ) : (
           <>
             <div className="table-wrap">
@@ -390,6 +413,9 @@ export function PersonPage() {
             <Pager page={txPage} total={txs.total} size={TX_PAGE} onPage={setTxPage} />
           </>
         )}
+        {txs && txs.locked > 0 && (txPage + 1) * TX_PAGE >= txs.total && (
+          <LockedRows message={t("pro.lockedTx", { n: txs.locked, d: txs.history_days ?? 30 })} cols={6} rows={Math.min(4, txs.locked)} />
+        )}
         {txs && txs.snapshots.length > 0 && (
           <>
             <h3 className="subhead">{t("person.snapshots")}</h3>
@@ -425,6 +451,7 @@ export function PersonPage() {
                 </tbody>
               </table>
             </div>
+            {txs.locked_snapshots > 0 && <LockedRows message={t("pro.lockedSnapshots", { n: txs.locked_snapshots })} cols={5} rows={2} />}
           </>
         )}
       </Card>

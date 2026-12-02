@@ -55,6 +55,12 @@ docker compose run --rm collector-us python -m collector run us_house us_senate
 docker compose run --rm market python -m market pipeline
 ```
 
+Offre Free / Pro : le plan gratuit montre les opérations des 30 derniers jours et les 10 premières lignes de
+chaque portefeuille ; le plan Pro débloque l'historique complet, l'export CSV, les alertes (e-mail, Discord, SMS),
+la console développeur (clés API), les courbes de surperformance (1/3/5 ans vs S&P 500, CAC 40, DAX…) et la vue
+Insiders. Le changement de plan est simulé (bascule Gratuit / Pro dans l'en-tête). Compte de démonstration :
+**admin / admin** (plan Pro) — mettre `DEMO_ADMIN=false` dans `.env` en production.
+
 Photos : portraits officiels ou Wikidata récupérés automatiquement. Pour une personne sans portrait public,
 déposer une image dont vous avez les droits dans `photos/<slug>.jpg` (le slug est la fin de l'URL du profil) puis :
 

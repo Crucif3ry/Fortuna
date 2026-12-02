@@ -400,3 +400,32 @@ def ingest_changed_since_last_compute() -> bool:
         row = fetch_one(c, """SELECT (SELECT max(finished_at) FROM ingest_runs WHERE status='ok' AND inserted > 0) AS ingest,
                                      (SELECT updated_at FROM job_state WHERE key='analytics_at') AS analytics""")
     return bool(row["ingest"]) and (row["analytics"] is None or row["ingest"] > row["analytics"])
+
+
+# Indices de référence des courbes de surperformance (symbole Yahoo -> symbole Stooq de secours)
+BENCHMARKS = {"^GSPC": "^spx", "^FCHI": "^cac", "^GDAXI": "^dax", "^FTSE": "^ukx", "^IBEX": "^ibex",
+              "^GSPTSE": "^tsx", "FTSEMIB.MI": "^fmib"}
+
+
+def refresh_benchmarks(http: RateLimitedClient) -> None:
+    today = date.today()
+    for sym, stooq in BENCHMARKS.items():
+        with transaction() as c:
+            last = c.execute(text("SELECT max(date) FROM benchmark_prices WHERE symbol=:s"), {"s": sym}).scalar()
+        start = (last + timedelta(days=1)) if last else today - timedelta(days=5 * 366 + 10)
+        if start > today:
+            continue
+        closes: list[tuple[date, float]] = []
+        try:
+            hist = providers.yahoo_history(http, sym, start, today)
+            closes = hist["closes"] if hist else []
+        except providers.RateLimited:
+            pass
+        if not closes:
+            closes = providers.stooq_index(http, stooq, start, today)
+        with transaction() as c:
+            for d, close in closes:
+                c.execute(text("""INSERT INTO benchmark_prices (symbol, date, close) VALUES (:s, :d, :c)
+                                  ON CONFLICT (symbol, date) DO UPDATE SET close = EXCLUDED.close"""),
+                          {"s": sym, "d": d, "c": close})
+        log.info("Indice %s : %d cours", sym, len(closes))

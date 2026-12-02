@@ -52,7 +52,9 @@ services:
     build: { context: ., dockerfile: services/api/Dockerfile }
     image: fortuna-api
     restart: unless-stopped
-    environment: *python-env
+    environment:
+      <<: *python-env
+      JWT_SECRET: ${JWT_SECRET:?définissez JWT_SECRET dans .env}   # lecture du plan (Free/Pro) du visiteur
     depends_on: *after-migrate
 
   auth:
@@ -63,6 +65,11 @@ services:
       <<: *python-env
       JWT_SECRET: ${JWT_SECRET:?définissez JWT_SECRET dans .env}
       JWT_TTL_HOURS: ${JWT_TTL_HOURS:-168}
+      DEMO_ADMIN: ${DEMO_ADMIN:-true}                  # compte de démo admin / admin (Pro) — false en production
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-admin}
+      BILLING_MODE: ${BILLING_MODE:-simulation}        # simulation = bascule Free/Pro libre pour tester
+      SMTP_HOST: ${SMTP_HOST:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
     depends_on: *after-migrate
 
   gateway:
@@ -130,6 +137,17 @@ services:
       PRICES_CRON: ${PRICES_CRON:-30 22 * * 1-5}
       WATCH_MINUTES: ${WATCH_MINUTES:-10}
       ENRICH_MAX_MINUTES: ${ENRICH_MAX_MINUTES:-30}
+      PHOTOS_EVERY_MINUTES: ${PHOTOS_EVERY_MINUTES:-30}
+      ALERTS_EVERY_MINUTES: ${ALERTS_EVERY_MINUTES:-5}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-alerts@fortuna.local}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM: ${TWILIO_FROM:-}
     command: ["python", "-m", "market", "schedule"]
     depends_on: *after-migrate
 

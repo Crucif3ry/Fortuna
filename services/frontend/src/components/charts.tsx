@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Bar,
   BarChart,
   Cell,
   CartesianGrid,
   Line,
+  Legend,
   LineChart,
   Pie,
   PieChart,
@@ -14,8 +15,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { Activity, Position, SectorRow } from "../api";
-import { fmtDate, fmtMonth, fmtPct, locale } from "../format";
+import { api, type Activity, type Performance, type Position, type SectorRow } from "../api";
+import { fmtDate, fmtMonth, fmtPct, locale, perfClass } from "../format";
 import { sectorLabel } from "../i18n";
 import { useSession } from "../session";
 
@@ -40,14 +41,16 @@ interface Slice {
 }
 
 /** Camembert du portefeuille : 8 premières lignes + « Autres ». La légende sert d'étiquetage direct. */
-export function PortfolioPie({ positions }: { positions: Position[] }) {
+export function PortfolioPie({ positions, lockedValue = 0, lockedCount = 0 }: { positions: Position[]; lockedValue?: number; lockedCount?: number }) {
   const { money, t } = useSession();
   const [hover, setHover] = useState<number | null>(null);
-  const total = positions.reduce((s, p) => s + p.value_usd, 0);
+  // plan gratuit : les lignes au-delà des 10 premières arrivent agrégées (montant seul) -> tranche « Autres »
+  const total = positions.reduce((s, p) => s + p.value_usd, 0) + lockedValue;
   if (!total) return null;
   const sorted = [...positions].sort((a, b) => b.value_usd - a.value_usd);
   const top = sorted.slice(0, sorted.length > SLOTS ? SLOTS - 1 : SLOTS);
   const rest = sorted.slice(top.length);
+  const restCount = rest.length + lockedCount;
   const slices: Slice[] = top.map((p, i) => ({
     key: String(p.security_id),
     label: p.ticker ?? p.name,
@@ -56,12 +59,12 @@ export function PortfolioPie({ positions }: { positions: Position[] }) {
     weight: (p.value_usd / total) * 100,
     color: seriesColor(i),
   }));
-  if (rest.length) {
-    const v = rest.reduce((s, p) => s + p.value_usd, 0);
+  if (restCount) {
+    const v = rest.reduce((s, p) => s + p.value_usd, 0) + lockedValue;
     slices.push({
       key: "rest",
       label: t("chart.others"),
-      sub: t("chart.othersSub", { n: rest.length }),
+      sub: t("chart.othersSub", { n: restCount }),
       value: v,
       weight: (v / total) * 100,
       color: "var(--series-other)",
@@ -230,6 +233,92 @@ export function PriceLine({ prices, currency }: { prices: { date: string; close:
           <Line type="monotone" dataKey="close" stroke="var(--series-1)" strokeWidth={2} dot={false} isAnimationActive={false} />
         </LineChart>
       </ResponsiveContainer>
+    </div>
+  );
+}
+
+type Period = "1y" | "3y" | "5y";
+
+/** Surperformance (Pro) : portefeuille actuel rétropolé contre un indice, base 100, sur 1 / 3 / 5 ans. */
+export function PerformanceChart({ slug }: { slug: string }) {
+  const { t, lang } = useSession();
+  const [period, setPeriod] = useState<Period>("1y");
+  const [bench, setBench] = useState<string | undefined>(undefined);
+  const [data, setData] = useState<Performance | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    api.performance(slug, period, bench).then(setData).catch(() => setFailed(true));
+  }, [slug, period, bench]);
+
+  const pts = data?.points.filter((p) => p.portfolio !== null || p.benchmark !== null) ?? [];
+  const hasCurve = pts.some((p) => p.portfolio !== null);
+  const pct = (v: number | null | undefined) => fmtPct(lang, v ?? null);
+  return (
+    <div>
+      <div className="perf-head">
+        <div className="segmented" role="radiogroup" aria-label={t("perf.title")}>
+          {(["1y", "3y", "5y"] as const).map((p) => (
+            <button key={p} type="button" role="radio" aria-checked={period === p} className={period === p ? "on" : ""} onClick={() => setPeriod(p)}>
+              {lang === "fr" ? p.replace("y", " an") + (p === "1y" ? "" : "s") : p.replace("y", " yr")}
+            </button>
+          ))}
+        </div>
+        {data && (
+          <label className="inline-select">
+            <span className="muted small">{t("perf.benchmark")}</span>
+            <select value={data.benchmark} onChange={(e) => setBench(e.target.value)}>
+              {Object.entries(data.benchmarks).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+      {failed ? (
+        <p className="muted">{t("common.error")}</p>
+      ) : !data ? (
+        <div className="chart-skeleton" />
+      ) : !hasCurve ? (
+        <p className="muted">{t("perf.noData")}</p>
+      ) : (
+        <>
+          <div className="perf-kpis">
+            <div>
+              <span className="muted small">{t("perf.portfolio")}</span>
+              <b className={perfClass(data.portfolio_return_pct)}>{pct(data.portfolio_return_pct)}</b>
+            </div>
+            <div>
+              <span className="muted small">{data.benchmark_label}</span>
+              <b className={perfClass(data.benchmark_return_pct)}>{pct(data.benchmark_return_pct)}</b>
+            </div>
+            <div>
+              <span className="muted small">{t("perf.excess")}</span>
+              <b className={perfClass(data.excess_pct)}>{data.excess_pct === null ? "—" : `${data.excess_pct >= 0 ? "+" : ""}${data.excess_pct.toFixed(1)} pts`}</b>
+            </div>
+          </div>
+          <ResponsiveContainer width="100%" height={280}>
+            <LineChart data={pts} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+              <CartesianGrid vertical={false} stroke="var(--grid)" />
+              <XAxis dataKey="date" tickFormatter={(d: string) => fmtMonth(lang, d.slice(0, 7))} minTickGap={48} stroke="var(--text-3)" fontSize={12} tickLine={false} axisLine={false} />
+              <YAxis domain={["auto", "auto"]} width={44} stroke="var(--text-3)" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(v: number) => v.toFixed(0)} />
+              <ReferenceLine y={100} stroke="var(--border-strong)" strokeDasharray="3 3" />
+              <Tooltip
+                contentStyle={tooltipStyle}
+                labelFormatter={(d) => fmtDate(lang, String(d))}
+                formatter={(v, name) => [Number(v).toFixed(1), name === "portfolio" ? t("perf.portfolio") : data.benchmark_label]}
+              />
+              <Legend formatter={(v) => (v === "portfolio" ? t("perf.portfolio") : data.benchmark_label)} iconType="plainline" />
+              <Line type="monotone" dataKey="portfolio" stroke="var(--series-1)" strokeWidth={2.2} dot={false} isAnimationActive={false} connectNulls />
+              <Line type="monotone" dataKey="benchmark" stroke="var(--text-3)" strokeWidth={1.6} strokeDasharray="5 4" dot={false} isAnimationActive={false} connectNulls />
+            </LineChart>
+          </ResponsiveContainer>
+          <p className="muted small note">{t("perf.coverage", { p: Math.round(data.coverage_pct) })}</p>
+        </>
+      )}
     </div>
   );
 }

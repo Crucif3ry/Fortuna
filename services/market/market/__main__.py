@@ -20,7 +20,7 @@ from fortuna_common.http import RateLimitedClient
 from fortuna_common.logs import setup_logging
 from fortuna_common.migrate import wait_for_db
 
-from . import jobs, photos
+from . import alerts, jobs, photos
 
 log = logging.getLogger("market")
 _running = threading.Lock()
@@ -37,14 +37,35 @@ def pipeline() -> None:
                 step(http)
             except Exception:  # noqa: BLE001 — une source de marché indisponible ne bloque pas le calcul
                 log.exception("Étape %s en erreur", step.__name__)
-        jobs.compute_all()
         try:
-            photos.refresh_photos(http)
+            jobs.compute_all()
+        except Exception:  # noqa: BLE001 — les étapes suivantes (indices, photos) restent utiles
+            log.exception("Calcul en erreur")
+        try:
+            jobs.refresh_benchmarks(http)
         except Exception:  # noqa: BLE001
-            log.exception("Photos en erreur")
+            log.exception("Indices de référence en erreur")
     finally:
         http.close()
         _running.release()
+
+
+_photos_lock = threading.Lock()
+
+
+def photos_job() -> None:
+    """Photos : planifiées à part du pipeline (qui peut durer des heures au premier passage) pour qu'elles
+    apparaissent dès que les collecteurs ont créé les personnes, et jamais bloquées par une autre étape."""
+    if not _photos_lock.acquire(blocking=False):
+        return
+    http = RateLimitedClient()
+    try:
+        photos.refresh_photos(http)
+    except Exception:  # noqa: BLE001
+        log.exception("Photos en erreur")
+    finally:
+        http.close()
+        _photos_lock.release()
 
 
 def on_new_data() -> None:
@@ -62,6 +83,7 @@ def main() -> None:
     wait_for_db()
     if args.cmd == "pipeline":
         pipeline()
+        photos_job()
     elif args.cmd == "photos":
         if not args.folder:
             ap.error("photos : dossier requis")
@@ -69,13 +91,18 @@ def main() -> None:
     elif args.cmd == "analytics":
         jobs.compute_all()
     else:
-        if os.environ.get("RUN_ON_START", "true").lower() == "true":
-            pipeline()
         s = BlockingScheduler(timezone="UTC")
+        if os.environ.get("RUN_ON_START", "true").lower() == "true":
+            threading.Thread(target=photos_job, daemon=True).start()
+            pipeline()
         s.add_job(pipeline, CronTrigger.from_crontab(os.environ.get("PRICES_CRON", "30 22 * * 1-5"), timezone="UTC"),
                   max_instances=1, coalesce=True, id="pipeline")
         s.add_job(on_new_data, IntervalTrigger(minutes=int(os.environ.get("WATCH_MINUTES", "10"))),
                   max_instances=1, coalesce=True, id="watch")
+        s.add_job(photos_job, IntervalTrigger(minutes=int(os.environ.get("PHOTOS_EVERY_MINUTES", "30"))),
+                  max_instances=1, coalesce=True, id="photos")
+        s.add_job(alerts.dispatch, IntervalTrigger(minutes=int(os.environ.get("ALERTS_EVERY_MINUTES", "5"))),
+                  max_instances=1, coalesce=True, id="alerts")
         log.info("Service market planifié")
         s.start()
 

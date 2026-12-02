@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, Navigate, useNavigate } from "react-router-dom";
-import { api, ApiError, type UserSettings } from "../api";
-import { Card } from "../components/ui";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { api, ApiError, type AlertRow, type ApiKey, type UserSettings } from "../api";
+import { PlanToggle, ProBadge } from "../components/pro";
+import { Avatar, Card, Empty } from "../components/ui";
 import { COUNTRIES, COUNTRY_FLAG, countryLabel, fmtDate } from "../format";
 import { CURRENCIES, useSession } from "../session";
 
@@ -16,6 +17,7 @@ const CURRENCY_NAMES: Record<string, { fr: string; en: string }> = {
 export function Login() {
   const { login, user, t } = useSession();
   const nav = useNavigate();
+  const [params] = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -28,7 +30,7 @@ export function Login() {
     setError(null);
     try {
       await login(email, password);
-      nav("/");
+      nav(params.get("next") === "pro" ? "/tarifs" : "/");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t("auth.network"));
     } finally {
@@ -41,8 +43,8 @@ export function Login() {
       <Card title={t("auth.login")}>
         <form className="form" onSubmit={submit}>
           <label>
-            {t("auth.email")}
-            <input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+            {t("auth.identifier")}
+            <input type="text" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
           </label>
           <label>
             {t("auth.password")}
@@ -59,6 +61,7 @@ export function Login() {
           <p className="muted small">
             {t("auth.noAccount")} <Link to="/inscription">{t("auth.createAccount")}</Link>
           </p>
+          <p className="demo-hint small">{t("auth.demo")}</p>
         </form>
       </Card>
     </div>
@@ -227,6 +230,15 @@ export function SettingsPage() {
         </p>
       ) : (
         <>
+          <Card title={t("settings.plan")} actions={<PlanToggle />}>
+            <p className="muted">
+              {t("settings.planHelp", { p: user.plan === "pro" ? "Pro" : t("plan.free") })} <Link to="/tarifs">{t("nav.pricing")} →</Link>
+            </p>
+          </Card>
+
+          <AlertsCard />
+          <DevConsole />
+
           <Card title={t("settings.profile")}>
             <form
               className="form"
@@ -299,5 +311,164 @@ export function SettingsPage() {
         </>
       )}
     </div>
+  );
+}
+
+function AlertsCard() {
+  const { isPro, t, lang } = useSession();
+  const [rows, setRows] = useState<AlertRow[] | null>(null);
+  useEffect(() => {
+    if (isPro) api.alerts().then((r) => setRows(r.alerts)).catch(() => setRows([]));
+  }, [isPro]);
+  if (!isPro)
+    return (
+      <Card title={<>{t("alerts.list")} <ProBadge /></>}>
+        <p className="muted">
+          {t("alerts.teaser")} <Link to="/tarifs">{t("pro.cta")} →</Link>
+        </p>
+      </Card>
+    );
+  return (
+    <Card title={<>{t("alerts.list")} <ProBadge /></>}>
+      {!rows ? null : rows.length === 0 ? (
+        <Empty>{t("alerts.none")}</Empty>
+      ) : (
+        <ul className="alert-list">
+          {rows.map((a) => (
+            <li key={a.slug}>
+              <Avatar url={a.photo_url} name={a.full_name} size="sm" />
+              <div className="grow">
+                <Link to={`/personne/${a.slug}`} className="strong-link">
+                  {a.full_name}
+                </Link>
+                <div className="muted small">
+                  {[a.by_email && t("alerts.email"), a.discord_webhook && "Discord", a.sms_number && "SMS"].filter(Boolean).join(" · ")}
+                  {a.only_buys && ` · ${t("alerts.onlyBuys")}`}
+                </div>
+                {a.deliveries && a.deliveries.length > 0 && (
+                  <div className="muted small">
+                    {t("alerts.lastSent")} :{" "}
+                    {a.deliveries
+                      .slice(0, 3)
+                      .map((d) => `${d.channel} ${d.status === "sent" ? "✓" : d.status === "not_configured" ? "—" : "✗"} ${fmtDate(lang, d.created_at)}`)
+                      .join(", ")}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={async () => {
+                  await api.deleteAlert(a.slug);
+                  setRows(rows.filter((r) => r.slug !== a.slug));
+                }}
+              >
+                {t("alerts.remove")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+function DevConsole() {
+  const { isPro, t, lang } = useSession();
+  const [keys, setKeys] = useState<ApiKey[]>([]);
+  const [name, setName] = useState("");
+  const [fresh, setFresh] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (isPro) api.apiKeys().then(setKeys).catch(() => setKeys([]));
+  }, [isPro]);
+  if (!isPro)
+    return (
+      <Card title={<>{t("dev.title")} <ProBadge /></>}>
+        <p className="muted">
+          {t("dev.subtitle")} <Link to="/tarifs">{t("pro.cta")} →</Link>
+        </p>
+      </Card>
+    );
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  return (
+    <Card title={<>{t("dev.title")} <ProBadge /></>} subtitle={t("dev.subtitle")}>
+      <form
+        className="input-row"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setErr(null);
+          try {
+            const k = await api.createApiKey(name || "API");
+            setFresh(k.key ?? null);
+            setCopied(false);
+            setName("");
+            setKeys(await api.apiKeys());
+          } catch (e2) {
+            setErr(e2 instanceof ApiError ? e2.message : t("auth.network"));
+          }
+        }}
+      >
+        <input placeholder={t("dev.name")} maxLength={60} value={name} onChange={(e) => setName(e.target.value)} aria-label={t("dev.name")} />
+        <button className="btn btn-primary">{t("dev.create")}</button>
+      </form>
+      {err && <p className="form-error">{err}</p>}
+      {fresh && (
+        <div className="key-reveal" role="status">
+          <p className="small">{t("dev.copyOnce")}</p>
+          <div className="input-row">
+            <code className="key-code">{fresh}</code>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => navigator.clipboard?.writeText(fresh).then(() => setCopied(true)).catch(() => undefined)}
+            >
+              {copied ? t("dev.copied") : t("dev.copy")}
+            </button>
+          </div>
+        </div>
+      )}
+      {keys.length === 0 ? (
+        <p className="muted small">{t("dev.none")}</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <tbody>
+              {keys.map((k) => (
+                <tr key={k.id} className={k.revoked_at ? "revoked" : ""}>
+                  <td>
+                    <b>{k.name}</b>
+                    <div className="muted small mono">{k.prefix}…</div>
+                  </td>
+                  <td className="muted small hide-sm">
+                    {t("dev.lastUsed")} : {k.last_used_at ? fmtDate(lang, k.last_used_at) : t("dev.never")}
+                  </td>
+                  <td className="num">
+                    {k.revoked_at ? (
+                      <span className="muted small">{t("dev.revoked")}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={async () => {
+                          await api.revokeApiKey(k.id);
+                          setKeys(await api.apiKeys());
+                        }}
+                      >
+                        {t("dev.revoke")}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="muted small">{t("dev.example")} :</p>
+      <pre className="code-block">{`curl -H "X-API-Key: ftn_…" ${origin}/api/persons/nancy-pelosi/transactions?limit=200
+curl -H "X-API-Key: ftn_…" ${origin}/api/insiders?days=90`}</pre>
+    </Card>
   );
 }

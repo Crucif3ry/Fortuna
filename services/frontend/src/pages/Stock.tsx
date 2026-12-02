@@ -6,10 +6,11 @@ import { Amount, Card, CountryTag, Empty, Kpi, Loading, PersonCell, TxBadge } fr
 import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { roleLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
+import { LockedRows } from "../components/pro";
 
 export function StockPage() {
   const { symbol = "" } = useParams();
-  const { money, t, lang } = useSession();
+  const { money, t, lang, plan } = useSession();
   const [s, setS] = useState<SecurityDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -20,7 +21,7 @@ export function StockPage() {
       .security(symbol)
       .then(setS)
       .catch((e) => setError(e instanceof ApiError && e.status === 404 ? "notFound" : "error"));
-  }, [symbol]);
+  }, [symbol, plan]);
 
   if (error) return <Empty>{t(error === "notFound" ? "stock.notFound" : "common.error")}</Empty>;
   if (!s) return <Loading />;
@@ -107,7 +108,7 @@ export function StockPage() {
 
       <Card title={t("stock.txs")}>
         {s.transactions.length === 0 ? (
-          <Empty>{t("stock.noTx")}</Empty>
+          s.locked > 0 ? null : <Empty>{t("stock.noTx")}</Empty>
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -140,6 +141,7 @@ export function StockPage() {
             </table>
           </div>
         )}
+        {s.locked > 0 && <LockedRows message={t("pro.lockedTx", { n: s.locked, d: 30 })} cols={5} rows={Math.min(3, s.locked)} />}
       </Card>
     </div>
   );

@@ -150,3 +150,20 @@ def stooq_history(http: RateLimitedClient, ticker: str, start: date, end: date) 
         except (KeyError, ValueError):
             continue
     return out
+
+
+def stooq_index(http: RateLimitedClient, symbol: str, start: date, end: date) -> list[tuple[date, float]]:
+    """Secours pour les indices (^spx, ^cac, ^dax…)."""
+    try:
+        r = http.get(f"https://stooq.com/q/d/l/?s={symbol}&i=d&d1={start:%Y%m%d}&d2={end:%Y%m%d}", retries=0)
+    except Exception:  # noqa: BLE001
+        return []
+    if r.status_code != 200 or not r.text.startswith("Date"):
+        return []
+    out = []
+    for row in csv.DictReader(io.StringIO(r.text)):
+        try:
+            out.append((date.fromisoformat(row["Date"]), float(row["Close"])))
+        except (KeyError, ValueError):
+            continue
+    return out

@@ -1,11 +1,16 @@
 """API publique en lecture : personnes, portefeuilles, transactions, recherche par nom ou par action."""
 from __future__ import annotations
 
+import csv
+import io
+from bisect import bisect_right
+from datetime import date, timedelta
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from sqlalchemy.engine import Connection
 
+from fortuna_common.access import FREE_HISTORY_DAYS, FREE_POSITIONS, Viewer, resolve_viewer
 from fortuna_common.db import fetch_all, fetch_one, get_engine
 from fortuna_common.logs import setup_logging
 
@@ -40,6 +45,29 @@ TX_USD = """(COALESCE(t.amount, t.shares * t.price) * CASE WHEN t.currency = 'US
 def db():
     with get_engine().connect() as conn:
         yield conn
+
+
+def viewer(conn: Connection = Depends(db), authorization: str | None = Header(None),
+           x_api_key: str | None = Header(None)) -> Viewer:
+    v = resolve_viewer(conn, authorization, x_api_key)
+    conn.commit()  # last_used_at de la clé API
+    return v
+
+
+def require_pro(v: Viewer = Depends(viewer)) -> Viewer:
+    if not v.pro:
+        raise HTTPException(402, {"code": "pro_required", "message": "Fonction réservée au plan Pro"})
+    return v
+
+
+def history_cutoff(v: Viewer) -> date | None:
+    """Plan gratuit : opérations des 30 derniers jours seulement (les plus anciennes ne sont pas envoyées)."""
+    return None if v.pro else date.today() - timedelta(days=FREE_HISTORY_DAYS)
+
+
+@app.get("/plan")
+def plan(v: Viewer = Depends(viewer)):
+    return {"plan": v.plan, "via": v.via, "free_history_days": FREE_HISTORY_DAYS, "free_positions": FREE_POSITIONS}
 
 
 PHOTO = """(CASE WHEN EXISTS (SELECT 1 FROM person_photos ph WHERE ph.person_id = p.id)
@@ -153,9 +181,7 @@ def person_photo(slug: str, conn: Connection = Depends(db)):
                     headers={"Cache-Control": "public, max-age=604800"})
 
 
-@app.get("/persons/{slug}/positions")
-def person_positions(slug: str, conn: Connection = Depends(db)):
-    p = _person(conn, slug)
+def _positions(conn: Connection, pid: int) -> list[dict]:
     return fetch_all(conn, """
         SELECT s.id AS security_id, s.ticker, s.market_symbol, s.name, COALESCE(s.sector, 'Non classé') AS sector,
                s.country, s.currency, pos.shares::float, pos.avg_cost_usd::float, pos.cost_usd::float,
@@ -163,7 +189,18 @@ def person_positions(slug: str, conn: Connection = Depends(db)):
                pos.perf_pct::float, pos.weight_pct::float, pos.basis, pos.as_of, pos.first_date, pos.is_floor
         FROM positions pos JOIN securities s ON s.id = pos.security_id
         WHERE pos.person_id = :id AND pos.value_usd > 0
-        ORDER BY pos.value_usd DESC""", id=p["id"])
+        ORDER BY pos.value_usd DESC""", id=pid)
+
+
+@app.get("/persons/{slug}/positions")
+def person_positions(slug: str, conn: Connection = Depends(db), v: Viewer = Depends(viewer)):
+    """Gratuit : les FREE_POSITIONS plus grosses lignes, le reste agrégé (montant total, sans le détail)."""
+    p = _person(conn, slug)
+    rows = _positions(conn, p["id"])
+    if v.pro or len(rows) <= FREE_POSITIONS:
+        return {"items": rows, "locked": 0, "locked_value_usd": 0.0}
+    rest = rows[FREE_POSITIONS:]
+    return {"items": rows[:FREE_POSITIONS], "locked": len(rest), "locked_value_usd": sum(r["value_usd"] or 0 for r in rest)}
 
 
 @app.get("/persons/{slug}/activity")
@@ -234,10 +271,17 @@ def person_transactions(
     tx_type: Literal["BUY", "SELL", "EXCHANGE", "GRANT", "EXERCISE", "GIFT", "OTHER"] | None = Query(None, alias="type"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    v: Viewer = Depends(viewer),
 ):
     p = _person(conn, slug)
-    params = {"id": p["id"], "limit": limit, "offset": offset, "t": tx_type}
+    cutoff = history_cutoff(v)
+    params = {"id": p["id"], "limit": limit, "offset": offset, "t": tx_type, "cut": cutoff}
     filt = "AND t.tx_type = :t" if tx_type else ""
+    locked = 0
+    if cutoff:
+        locked = fetch_one(conn, f"SELECT count(*)::int n FROM transactions t WHERE t.person_id=:id {filt} AND t.tx_date < :cut",
+                           **params)["n"]
+        filt += " AND t.tx_date >= :cut"
     items = fetch_all(conn, f"""
         SELECT t.id, t.tx_date, t.filed_date, t.tx_type, t.source, t.source_url, t.shares::float, t.price::float,
                t.amount_min::float, t.amount_max::float, t.amount::float, t.currency, t.ownership, t.asset_description,
@@ -251,18 +295,24 @@ def person_transactions(
         SELECT source, source_ref, as_of_date, filed_date, source_url, count(*)::int AS lines,
                sum(value)::float AS value, min(currency) AS currency
         FROM holdings WHERE person_id = :id GROUP BY 1, 2, 3, 4, 5 ORDER BY as_of_date DESC LIMIT 40""", id=p["id"])
-    return {"total": total, "items": items, "snapshots": snapshots}
+    locked_snapshots = 0
+    if cutoff and len(snapshots) > 1:  # gratuit : la dernière photo déclarée seulement
+        locked_snapshots = len(snapshots) - 1
+        snapshots = snapshots[:1]
+    return {"total": total, "items": items, "snapshots": snapshots, "locked": locked,
+            "locked_snapshots": locked_snapshots, "history_days": None if v.pro else FREE_HISTORY_DAYS}
 
 
 @app.get("/persons/{slug}/unlisted")
-def person_unlisted(slug: str, conn: Connection = Depends(db)):
+def person_unlisted(slug: str, conn: Connection = Depends(db), v: Viewer = Depends(viewer)):
     p = _person(conn, slug)
-    return fetch_all(conn, """
+    rows = fetch_all(conn, """
         SELECT h.asset_description, h.shares::float, h.value::float, h.currency, h.as_of_date, h.source, h.source_url
         FROM holdings h
         WHERE h.person_id = :id AND h.security_id IS NULL
           AND h.as_of_date = (SELECT max(as_of_date) FROM holdings h2 WHERE h2.person_id = :id AND h2.source = h.source)
         ORDER BY h.value DESC NULLS LAST""", id=p["id"])
+    return rows if v.pro else rows[:FREE_POSITIONS]
 
 
 @app.get("/search")
@@ -308,7 +358,7 @@ def holders(
 
 
 @app.get("/securities/{symbol}")
-def security(symbol: str, conn: Connection = Depends(db)):
+def security(symbol: str, conn: Connection = Depends(db), v: Viewer = Depends(viewer)):
     s = fetch_one(conn, """SELECT id, ticker, market_symbol, name, cusip, isin, sector, industry, country, currency
                            FROM securities WHERE upper(market_symbol) = upper(:s)""", s=symbol)
     if not s:
@@ -324,7 +374,11 @@ def security(symbol: str, conn: Connection = Depends(db)):
         SELECT t.tx_date, t.tx_type, t.amount::float, t.amount_min::float, t.amount_max::float, t.shares::float,
                t.currency, t.source, t.source_url, p.slug, p.full_name, {PHOTO} AS photo_url, p.country
         FROM transactions t JOIN persons p ON p.id = t.person_id
-        WHERE t.security_id = :id ORDER BY t.tx_date DESC LIMIT 100""", id=s["id"])
+        WHERE t.security_id = :id AND (CAST(:cut AS date) IS NULL OR t.tx_date >= :cut)
+        ORDER BY t.tx_date DESC LIMIT 100""", id=s["id"], cut=history_cutoff(v))
+    s["locked"] = 0 if v.pro else fetch_one(
+        conn, "SELECT count(*)::int n FROM transactions WHERE security_id=:id AND tx_date < :cut",
+        id=s["id"], cut=history_cutoff(v))["n"]
     s["prices"] = fetch_all(conn, """SELECT date, close::float FROM prices WHERE security_id=:id
                                      AND date > now() - interval '2 years' ORDER BY date""", id=s["id"])
     return s
@@ -336,8 +390,12 @@ def recent_transactions(
     country: Country | None = None,
     tx_type: Literal["BUY", "SELL"] | None = Query(None, alias="type"),
     limit: int = Query(25, ge=1, le=100),
+    v: Viewer = Depends(viewer),
 ):
     where = ["t.tx_type IN ('BUY','SELL')"]
+    cut = history_cutoff(v)
+    if cut:
+        where.append("t.tx_date >= :cut")
     if country:
         where.append("p.country = :country")
     if tx_type:
@@ -348,7 +406,7 @@ def recent_transactions(
                p.slug, p.full_name, {PHOTO} AS photo_url, p.country, p.category
         FROM transactions t JOIN persons p ON p.id = t.person_id LEFT JOIN securities s ON s.id = t.security_id
         WHERE {" AND ".join(where)} ORDER BY t.tx_date DESC, t.id DESC LIMIT :limit""",
-        country=country, t=tx_type, limit=limit)
+        country=country, t=tx_type, limit=limit, cut=cut)
 
 
 @app.get("/fx")
@@ -358,3 +416,157 @@ def fx(conn: Connection = Depends(db)):
                               FROM fx_rates ORDER BY currency, date DESC""")
     return {"USD": 1.0, **{r["currency"]: r["rate_usd"] for r in rows},
             "_date": max((r["date"] for r in rows), default=None), "_source": "BCE / ECB"}
+
+
+# ---------------------------------------------------------------- Pro : export, surperformance, insiders
+def _csv_cell(v) -> str:
+    """Neutralise l'injection de formules (=, +, -, @) à l'ouverture dans un tableur."""
+    s = "" if v is None else str(v)
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") and not _is_number(s) else s
+
+
+def _is_number(s: str) -> bool:
+    try:
+        float(s)
+        return True
+    except ValueError:
+        return False
+
+
+@app.get("/persons/{slug}/export.csv")
+def export_csv(slug: str, kind: Literal["positions", "transactions"] = "positions",
+               conn: Connection = Depends(db), v: Viewer = Depends(require_pro)):
+    p = _person(conn, slug)
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    if kind == "positions":
+        cols = ["ticker", "name", "sector", "shares", "avg_cost_usd", "price_usd", "value_usd", "unrealized_usd",
+                "perf_pct", "weight_pct", "basis", "as_of", "is_floor"]
+        rows = _positions(conn, p["id"])
+    else:
+        cols = ["tx_date", "filed_date", "tx_type", "ticker", "security_name", "asset_description", "shares", "price",
+                "amount_min", "amount_max", "amount", "currency", "ownership", "source", "source_url"]
+        rows = fetch_all(conn, """
+            SELECT t.tx_date, t.filed_date, t.tx_type, s.ticker, s.name AS security_name, t.asset_description,
+                   t.shares::float, t.price::float, t.amount_min::float, t.amount_max::float, t.amount::float,
+                   t.currency, t.ownership, t.source, t.source_url
+            FROM transactions t LEFT JOIN securities s ON s.id = t.security_id
+            WHERE t.person_id = :id ORDER BY t.tx_date DESC, t.id DESC""", id=p["id"])
+    w.writerow(cols)
+    for r in rows:
+        w.writerow([_csv_cell(r.get(c)) for c in cols])
+    return Response(content="﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="fortuna-{p["slug"]}-{kind}.csv"'})
+
+
+BENCHMARKS = {"^GSPC": "S&P 500", "^FCHI": "CAC 40", "^GDAXI": "DAX", "^FTSE": "FTSE 100", "^IBEX": "IBEX 35",
+              "^GSPTSE": "S&P/TSX", "FTSEMIB.MI": "FTSE MIB"}
+DEFAULT_BENCH = {"US": "^GSPC", "FR": "^FCHI", "DE": "^GDAXI", "GB": "^FTSE", "ES": "^IBEX", "CA": "^GSPTSE",
+                 "IT": "FTSEMIB.MI"}
+PERIODS = {"1y": 365, "3y": 3 * 365, "5y": 5 * 365}
+
+
+def rebased_index(dates: list[date], series: dict[int, list[tuple[date, float]]], weights: dict[int, float],
+                  start: date, tolerance: int = 10) -> tuple[list[float | None], float]:
+    """Indice base 100 d'un panier à poids fixes (portefeuille actuel rétropolé, achat-conservation).
+    Une ligne n'entre que si elle a un cours dans les `tolerance` jours suivant `start` ; les poids sont
+    renormalisés sur ces lignes. Retourne (valeurs alignées sur `dates`, part du portefeuille couverte en %)."""
+    total_w = sum(weights.values()) or 1.0
+    usable = {}
+    for sid, pts in series.items():
+        if not pts or sid not in weights:
+            continue
+        first_d, first_c = pts[0]
+        if first_d <= start + timedelta(days=tolerance) and first_c > 0:
+            usable[sid] = ([d for d, _ in pts], [c for _, c in pts], first_c)
+    w = sum(weights[s] for s in usable)
+    if not usable or w <= 0:
+        return [None] * len(dates), 0.0
+    out: list[float | None] = []
+    for d in dates:
+        acc = 0.0
+        for sid, (ds, cs, base) in usable.items():
+            i = bisect_right(ds, d) - 1
+            acc += weights[sid] / w * ((cs[i] if i >= 0 else base) / base)
+        out.append(acc * 100)
+    return out, w / total_w * 100
+
+
+@app.get("/persons/{slug}/performance")
+def performance(slug: str, period: Literal["1y", "3y", "5y"] = "1y", benchmark: str | None = Query(None, max_length=12),
+                conn: Connection = Depends(db), v: Viewer = Depends(require_pro)):
+    """Surperformance : portefeuille actuel (poids d'aujourd'hui, rétropolé) contre un indice de référence."""
+    p = _person(conn, slug)
+    bench = benchmark if benchmark in BENCHMARKS else DEFAULT_BENCH.get(p["country"], "^GSPC")
+    start = date.today() - timedelta(days=PERIODS[period])
+    pos = _positions(conn, p["id"])
+    weights = {r["security_id"]: r["value_usd"] for r in pos if r["value_usd"] and not r["is_floor"]}
+    bpts = [(r["date"], r["close"]) for r in fetch_all(conn, """
+        SELECT date, close::float FROM benchmark_prices WHERE symbol=:s AND date >= :d ORDER BY date""", s=bench, d=start)]
+    rows = fetch_all(conn, """SELECT security_id, date, close::float FROM prices
+                              WHERE security_id = ANY(:ids) AND date >= :d ORDER BY security_id, date""",
+                     ids=list(weights) or [0], d=start)
+    series: dict[int, list[tuple[date, float]]] = {}
+    for r in rows:
+        series.setdefault(r["security_id"], []).append((r["date"], r["close"]))
+    # axe : dates de l'indice (sinon jours ouvrés des cours), échantillonnées à la semaine au-delà d'un an
+    axis = [d for d, _ in bpts] or sorted({d for pts in series.values() for d, _ in pts})
+    if period != "1y":
+        axis = [d for i, d in enumerate(axis) if i % 5 == 0 or i == len(axis) - 1]
+    port, coverage = rebased_index(axis, series, weights, start)
+    bvals: list[float | None] = []
+    if bpts:
+        bd, bc = [d for d, _ in bpts], [c for _, c in bpts]
+        bvals = [bc[max(bisect_right(bd, d) - 1, 0)] / bc[0] * 100 for d in axis]
+    points = [{"date": d, "portfolio": None if pv is None else round(pv, 2),
+               "benchmark": round(bvals[i], 2) if bvals else None} for i, (d, pv) in enumerate(zip(axis, port))]
+    last_p = next((x["portfolio"] for x in reversed(points) if x["portfolio"] is not None), None)
+    last_b = next((x["benchmark"] for x in reversed(points) if x["benchmark"] is not None), None)
+    pr = None if last_p is None else last_p - 100
+    br = None if last_b is None else last_b - 100
+    return {"period": period, "benchmark": bench, "benchmark_label": BENCHMARKS[bench], "benchmarks": BENCHMARKS,
+            "points": points, "portfolio_return_pct": pr, "benchmark_return_pct": br,
+            "excess_pct": None if pr is None or br is None else pr - br, "coverage_pct": coverage,
+            "method": "current_holdings_buy_and_hold"}
+
+
+INSIDER_SOURCES = ("sec_form4", "de_bafin", "es_cnmv", "fr_amf")
+
+
+@app.get("/insiders")
+def insiders(days: int = Query(90, ge=7, le=365), country: Country | None = None, min_insiders: int = Query(2, ge=2, le=10),
+             conn: Connection = Depends(db), v: Viewer = Depends(require_pro)):
+    """Vue « Insiders » : achats/ventes récents des dirigeants (Form 4, BaFin, CNMV, AMF) par secteur, et
+    consensus d'achat = titres achetés par au moins `min_insiders` dirigeants distincts, sans vente nette."""
+    params = {"src": list(INSIDER_SOURCES), "since": date.today() - timedelta(days=days), "country": country,
+              "k": min_insiders}
+    cf = "AND p.country = :country" if country else ""
+    base = f"""FROM transactions t JOIN persons p ON p.id = t.person_id JOIN securities s ON s.id = t.security_id
+               WHERE t.source = ANY(:src) AND t.tx_type IN ('BUY', 'SELL') AND t.tx_date >= :since {cf}"""
+    sectors = fetch_all(conn, f"""
+        SELECT COALESCE(s.sector, 'Non classé') AS sector,
+               count(*) FILTER (WHERE t.tx_type = 'BUY')::int AS n_buys,
+               count(*) FILTER (WHERE t.tx_type = 'SELL')::int AS n_sells,
+               count(DISTINCT t.person_id) FILTER (WHERE t.tx_type = 'BUY')::int AS n_buyers,
+               COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'BUY'), 0)::float AS buy_usd,
+               COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'SELL'), 0)::float AS sell_usd
+        {base} GROUP BY 1 ORDER BY buy_usd DESC""", **params)
+    consensus = fetch_all(conn, f"""
+        SELECT s.ticker, s.market_symbol, s.name, COALESCE(s.sector, 'Non classé') AS sector, s.country,
+               count(DISTINCT t.person_id) FILTER (WHERE t.tx_type = 'BUY')::int AS n_buyers,
+               count(DISTINCT t.person_id) FILTER (WHERE t.tx_type = 'SELL')::int AS n_sellers,
+               COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'BUY'), 0)::float AS buy_usd,
+               COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'SELL'), 0)::float AS sell_usd,
+               max(t.tx_date) FILTER (WHERE t.tx_type = 'BUY') AS last_buy,
+               (array_agg(DISTINCT p.full_name) FILTER (WHERE t.tx_type = 'BUY'))[1:6] AS buyers
+        {base} GROUP BY s.id
+        HAVING count(DISTINCT t.person_id) FILTER (WHERE t.tx_type = 'BUY') >= :k
+           AND COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'BUY'), 0)
+               > COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'SELL'), 0)
+        ORDER BY n_buyers DESC, buy_usd DESC LIMIT 50""", **params)
+    recent = fetch_all(conn, f"""
+        SELECT t.tx_date, t.tx_type, {TX_USD}::float AS amount_usd, s.ticker, s.market_symbol, s.name,
+               COALESCE(s.sector, 'Non classé') AS sector, p.slug, p.full_name, {PHOTO} AS photo_url, p.country,
+               p.role, p.organization
+        {base} AND t.tx_type = 'BUY' ORDER BY t.tx_date DESC, t.id DESC LIMIT 40""", **params)
+    return {"days": days, "min_insiders": min_insiders, "sectors": sectors, "consensus": consensus, "recent": recent}

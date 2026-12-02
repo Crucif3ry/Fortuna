@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, setToken, type User, type UserSettings } from "./api";
+import { api, setToken, type Plan, type User, type UserSettings } from "./api";
 import { locale } from "./format";
 import { translate, type Lang, type TKey } from "./i18n";
 
@@ -62,6 +62,10 @@ interface Session {
   saveSettings: (s: UserSettings) => Promise<void>;
   setUser: (u: User) => void;
   toggleFavorite: (slug: string) => Promise<void>;
+  /** Plan effectif : anonyme = gratuit. Change -> les pages rechargent leurs données (limites appliquées par l'API). */
+  plan: Plan;
+  isPro: boolean;
+  setPlan: (p: Plan) => Promise<void>;
   /** Montant converti dans la devise d'affichage (depuis USD, ou depuis opts.from). */
   money: (value: number | null | undefined, opts?: MoneyOpts | boolean) => string;
   /** Convertit un montant vers la devise d'affichage (nombre brut, pour les graphiques). */
@@ -164,6 +168,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (user) setSettings({ ...DEFAULT_SETTINGS, ...(await api.saveSettings(s)) });
       },
       setUser,
+      plan: user?.plan ?? "free",
+      isPro: user?.plan === "pro",
+      setPlan: async (p) => {
+        if (!user) return;
+        const u = await api.setPlan(p);
+        setUser({ ...user, ...u, plan: p });
+      },
       toggleFavorite: async (slug) => {
         if (!user) return;
         if (favorites.has(slug)) await api.removeFavorite(slug);

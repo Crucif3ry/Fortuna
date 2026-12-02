@@ -3,6 +3,9 @@ import { SearchBox } from "./components/SearchBox";
 import { Avatar, Empty } from "./components/ui";
 import { Login, Register, SettingsPage } from "./pages/Account";
 import { Home } from "./pages/Home";
+import { InsidersPage } from "./pages/Insiders";
+import { PricingPage } from "./pages/Pricing";
+import { PlanToggle } from "./components/pro";
 import { PersonPage } from "./pages/Person";
 import { SearchResults } from "./pages/SearchResults";
 import { StockPage } from "./pages/Stock";
@@ -64,6 +67,13 @@ export function App() {
             <SearchBox />
           </div>
           <nav className="topnav">
+            <NavLink to="/insiders" className="nav-link hide-sm">
+              {t("nav.insiders")}
+            </NavLink>
+            <NavLink to="/tarifs" className="nav-link hide-sm">
+              {t("nav.pricing")}
+            </NavLink>
+            <PlanToggle />
             <QuickPrefs />
             {user ? (
               <NavLink to="/reglages" className="user-pill" title={t("nav.settings")}>
@@ -95,6 +105,8 @@ export function App() {
           <Route path="/connexion" element={<Login />} />
           <Route path="/inscription" element={<Register />} />
           <Route path="/reglages" element={<SettingsPage />} />
+          <Route path="/tarifs" element={<PricingPage />} />
+          <Route path="/insiders" element={<InsidersPage />} />
           <Route path="*" element={<Empty>{t("common.notFound")}</Empty>} />
         </Routes>
       </main>
