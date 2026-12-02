@@ -2,7 +2,7 @@
 name = "fortuna-market"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["apscheduler>=3.10,<4"]
+dependencies = ["apscheduler>=3.10,<4", "pillow>=10"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

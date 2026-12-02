@@ -77,9 +77,11 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
 - Royaume-Uni : pas de source gratuite pour les dirigeants (RNS payant). Allemagne / Espagne : les déclarations
   de patrimoine des élus (Bundestag, Congreso) ne sont pas exploitables (PDF/HTML sans actions cotées) → on
   couvre les dirigeants via BaFin et CNMV.
-- Photos : source officielle si disponible (UK, HATVP), sinon portrait Wikidata P18 (Wikimedia Commons), validé
+- Photos : source officielle si disponible (UK Parliament, HATVP → Assemblée/Sénat, Congrès US via les listes
+  officielles Clerk/Senate + `bioguide.congress.gov/photo/{id}.jpg`), sinon portrait Wikidata P18 (Wikimedia Commons), validé
   par catégorie/pays (`photos.pick_entity`) ; personnes morales (`persons.is_entity`) sans photo. Les images
-  sont téléchargées une fois (`photos.cache_photos`, table `person_photos`) et servies par l'API
+  sont téléchargées une fois, recadrées en vignette carrée 320 px (Pillow), stockées (`photos.cache_photos`, table
+  `person_photos`) ; un lien mort (404) est oublié pour laisser Wikidata prendre le relais et servies par l'API
   (`/api/persons/{slug}/photo`) : le navigateur ne charge jamais l'hôte d'origine ; `photo_url` exposé par
   l'API = cette route (null tant que la photo n'est pas en cache).
 - SEC : `SEC_USER_AGENT` obligatoire ("Nom email"), ≤ 10 req/s (limites dans `fortuna_common/http.py`).

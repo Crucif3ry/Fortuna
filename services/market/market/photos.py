@@ -16,6 +16,7 @@ from sqlalchemy import text
 
 from fortuna_common.db import fetch_all, transaction
 from fortuna_common.http import RateLimitedClient
+from fortuna_common.text import normalize_name
 
 log = logging.getLogger("market.photos")
 WD_API = "https://www.wikidata.org/w/api.php"
@@ -100,7 +101,89 @@ def find_photo(http: RateLimitedClient, name: str, category: str, country: str,
     return pick_entity(entities, category, country)
 
 
-MAX_BYTES = 400_000
+MAX_DOWNLOAD = 8_000_000
+SIZE = 320
+
+
+def to_thumbnail(data: bytes) -> tuple[bytes, str] | None:
+    """Recadre en carré (visage en haut) et réduit à 320 px, JPEG ~20 Ko."""
+    import io
+
+    from PIL import Image, ImageOps
+
+    try:
+        im = Image.open(io.BytesIO(data))
+        im = ImageOps.exif_transpose(im).convert("RGB")
+    except Exception:  # noqa: BLE001
+        return None
+    im = ImageOps.fit(im, (SIZE, SIZE), method=Image.LANCZOS, centering=(0.5, 0.3))
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=84, optimize=True, progressive=True)
+    return out.getvalue(), "image/jpeg"
+HOUSE_XML = "https://clerk.house.gov/xml/lists/MemberData.xml"
+SENATE_XML = "https://www.senate.gov/general/contact_information/senators_cfm.xml"
+BIOGUIDE_PHOTO = "https://bioguide.congress.gov/photo/{id}.jpg"
+
+
+def parse_congress(house_xml: bytes, senate_xml: bytes) -> list[dict]:
+    """Membres en exercice du Congrès (listes officielles du Clerk et du Sénat) avec leur identifiant bioguide."""
+    from lxml import etree
+
+    out = []
+    parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
+    for m in etree.fromstring(house_xml, parser).iter("member"):
+        bid = m.findtext("member-info/bioguideID")
+        if bid:
+            out.append({"bioguide": bid.strip(), "first": m.findtext("member-info/firstname") or "",
+                        "last": m.findtext("member-info/lastname") or "", "state": (m.findtext("statedistrict") or "")[:2],
+                        "chamber": "house"})
+    for m in etree.fromstring(senate_xml, parser).iter("member"):
+        bid = m.findtext("bioguide_id")
+        if bid:
+            out.append({"bioguide": bid.strip(), "first": (m.findtext("first_name") or "").strip(),
+                        "last": (m.findtext("last_name") or "").strip(), "state": (m.findtext("state") or "").strip(),
+                        "chamber": "senate"})
+    return out
+
+
+def match_member(full_name: str, state: str | None, chamber: str, members: list[dict]) -> str | None:
+    """Rapproche « Nancy Pelosi » (+ État pour la Chambre) d'un membre : nom de famille exact, puis prénom."""
+    words = normalize_name(full_name).split()
+    if not words:
+        return None
+    cands = [m for m in members if m["chamber"] == chamber and normalize_name(m["last"]).split()[-1:] == words[-1:]]
+    if state:
+        cands = [m for m in cands if m["state"] == state] or cands
+    if len(cands) > 1:
+        first = words[0]
+        cands = [m for m in cands if normalize_name(m["first"]).startswith(first[:3]) or first.startswith(normalize_name(m["first"])[:3])]
+    return cands[0]["bioguide"] if len(cands) == 1 else None
+
+
+def congress_photos(http: RateLimitedClient) -> int:
+    """Photos officielles (bioguide.congress.gov) des membres du Congrès issus du STOCK Act."""
+    with transaction() as c:
+        rows = fetch_all(c, """SELECT p.id, p.full_name, pi.source, pi.external_id FROM persons p
+                               JOIN person_identifiers pi ON pi.person_id = p.id
+                               WHERE pi.source IN ('us_house', 'us_senate') AND p.photo_url IS NULL""")
+    if not rows:
+        return 0
+    try:
+        members = parse_congress(http.get(HOUSE_XML).content, http.get(SENATE_XML).content)
+    except Exception:  # noqa: BLE001
+        log.exception("Listes officielles du Congrès indisponibles")
+        return 0
+    n = 0
+    for r in rows:
+        state = r["external_id"].split("|")[1] if "|" in r["external_id"] else None
+        bid = match_member(r["full_name"], state, "house" if r["source"] == "us_house" else "senate", members)
+        if bid:
+            n += 1
+            with transaction() as c:
+                c.execute(text("UPDATE persons SET photo_url=:u, photo_source='congress' WHERE id=:id"),
+                          {"u": BIOGUIDE_PHOTO.format(id=bid), "id": r["id"]})
+    log.info("Congrès : %d photos officielles sur %d élus", n, len(rows))
+    return n
 
 
 def cache_photos(http: RateLimitedClient, limit: int = 300) -> int:
@@ -120,13 +203,22 @@ def cache_photos(http: RateLimitedClient, limit: int = 300) -> int:
         if resp.status_code == 429:
             log.warning("Hôte des photos en limitation (429) : reprise au prochain passage")
             break
-        if resp.status_code != 200 or not ctype.startswith("image/") or len(resp.content) > MAX_BYTES:
+        if resp.status_code in (404, 410) or (resp.status_code == 200 and not ctype.startswith("image/")):
+            # lien mort (ex. ancienne URL du Sénat fournie par la HATVP) : on laisse la recherche Wikidata prendre le relais
+            with transaction() as c:
+                c.execute(text("UPDATE persons SET photo_url=NULL, photo_source=NULL, photo_checked_at=NULL WHERE id=:id"),
+                          {"id": r["id"]})
+            continue
+        if resp.status_code != 200 or len(resp.content) > MAX_DOWNLOAD:
+            continue
+        thumb = to_thumbnail(resp.content)
+        if not thumb:
             continue
         with transaction() as c:
             c.execute(text("""INSERT INTO person_photos (person_id, content_type, data, source_url)
                               VALUES (:p, :t, :d, :u) ON CONFLICT (person_id) DO UPDATE SET content_type=EXCLUDED.content_type,
                               data=EXCLUDED.data, source_url=EXCLUDED.source_url, fetched_at=now()"""),
-                      {"p": r["id"], "t": ctype, "d": resp.content, "u": r["photo_url"]})
+                      {"p": r["id"], "t": thumb[1], "d": thumb[0], "u": r["photo_url"]})
         done += 1
     log.info("Photos mises en cache : %d/%d", done, len(rows))
     return done
@@ -134,6 +226,11 @@ def cache_photos(http: RateLimitedClient, limit: int = 300) -> int:
 
 def refresh_photos(http: RateLimitedClient, limit: int | None = None) -> int:
     limit = limit or int(os.environ.get("PHOTOS_MAX_PER_RUN", "300"))
+    try:
+        congress_photos(http)
+    except Exception:  # noqa: BLE001
+        log.exception("Photos du Congrès en erreur")
+    cache_photos(http)  # photos officielles déjà connues (UK, HATVP, Congrès) avant la recherche Wikidata
     with transaction() as c:
         rows = fetch_all(c, """
             SELECT p.id, p.full_name, p.category, p.country, p.wikidata_id FROM persons p
