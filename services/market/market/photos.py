@@ -191,7 +191,7 @@ def cache_photos(http: RateLimitedClient, limit: int = 300) -> int:
     """Télécharge une fois chaque photo (Wikimedia, Parlement britannique, HATVP) et la stocke en base :
     l'API la sert ensuite elle-même (/api/persons/{slug}/photo), sans lien direct vers l'hôte d'origine."""
     with transaction() as c:
-        rows = fetch_all(c, """SELECT p.id, p.photo_url FROM persons p LEFT JOIN person_photos ph ON ph.person_id = p.id
+        rows = fetch_all(c, """SELECT p.id, p.photo_url, p.photo_source FROM persons p LEFT JOIN person_photos ph ON ph.person_id = p.id
                                WHERE p.photo_url IS NOT NULL AND (ph.person_id IS NULL OR ph.source_url <> p.photo_url)
                                LIMIT :l""", l=limit)
     done = 0
@@ -205,9 +205,11 @@ def cache_photos(http: RateLimitedClient, limit: int = 300) -> int:
             log.warning("Hôte des photos en limitation (429) : reprise au prochain passage")
             break
         if resp.status_code in (404, 410) or (resp.status_code == 200 and not ctype.startswith("image/")):
-            # lien mort (ex. ancienne URL du Sénat fournie par la HATVP) : on laisse la recherche Wikidata prendre le relais
+            # lien mort : source officielle (ex. ancienne URL du Sénat fournie par la HATVP) -> la recherche Wikidata
+            # prend le relais ; fichier Commons supprimé -> pas de nouvel essai avant 30 jours (sinon boucle sans fin)
+            checked = "now()" if r["photo_source"] == "wikidata" else "NULL"
             with transaction() as c:
-                c.execute(text("UPDATE persons SET photo_url=NULL, photo_source=NULL, photo_checked_at=NULL WHERE id=:id"),
+                c.execute(text(f"UPDATE persons SET photo_url=NULL, photo_source=NULL, photo_checked_at={checked} WHERE id=:id"),
                           {"id": r["id"]})
             continue
         if resp.status_code != 200 or len(resp.content) > MAX_DOWNLOAD:
