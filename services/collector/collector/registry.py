@@ -22,6 +22,7 @@ class RegistryEntry:
     role: str | None = None
     organization: str | None = None
     sources: dict[str, dict] = field(default_factory=dict)
+    entity: bool = False  # fonds / institution : pas de photo de personne
 
 
 @lru_cache
@@ -31,10 +32,11 @@ def load_registry(path: str | None = None) -> list[RegistryEntry]:
     out = []
     for d in data:
         srcs = {k: (v or {}) for k, v in (d.get("sources") or {}).items()}
-        out.append(RegistryEntry(d["name"], d["country"], d["category"], d.get("role"), d.get("organization"), srcs))
+        out.append(RegistryEntry(d["name"], d["country"], d["category"], d.get("role"), d.get("organization"), srcs,
+                                 bool(d.get("entity"))))
     return out
 
 
 def person_for(e: RegistryEntry) -> PersonIn:
     return PersonIn(source="registry", external_id=slugify(e.name), full_name=e.name, category=e.category,
-                    country=e.country, role=e.role, organization=e.organization)
+                    country=e.country, role=e.role, organization=e.organization, is_entity=e.entity)

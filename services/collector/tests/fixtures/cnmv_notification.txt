@@ -1,0 +1,55 @@
+Formulario Standard Form
+MODELO DE NOTIFICACIÓN DE LAS STANDARD FORM FOR NOTIFICATION
+OPERACIONES DE LAS PERSONAS CON AND PUBLIC DISCLOSURE OF
+RESPONSABILIDADES DE DIRECCIÓN Y TRANSACTIONS BY PERSONS
+DE LAS PERSONAS ESTRECHAMENTE DISCHARGING MANAGERIAL
+VINCULADAS CON ELLAS RESPONSABILITIES AND PERSONS
+CLOSELY ASSOCIATED WITH THEM
+1. DATOS DE LA PERSONA CON RESPONSABILIDAD DE DIRECCIÓN - PERSONA ESTRECHAMENTE VINCULADA | DETAILS
+OF THE PERSON DISCHARGING MANAGERIAL RESPONSABILITIES (PDMR) - PERSON CLOSELY ASSOCIATED
+a) Nombre y apellidos - Razón social | Name and surname - Company name
+JOSU JON IMAZ SAN MIGUEL
+2. MOTIVO DE LA NOTIFICACIÓN | REASON FOR THE NOTIFICACTION
+[ √ ] Persona con responsabilidad de dirección | Person discharging managerial responsibilities (PDMR)
+[ ] Persona estrechamente vinculada | Person closely associated
+a) Cargo - posición | Job title
+CONSEJERO DELEGADO
+b) Notificación inicial - Modificación | Initial Notification - Amendment
+Inicial
+3. DATOS DEL EMISOR, EL PARTICIPANTE DEL MERCADO DE DERECHOS DE EMISIÓN, LA PLATAFORMA DE SUBASTA, EL
+SUBASTADOR O LA ENTIDAD SUPERVISORA DE LAS SUBASTAS | DETAILS OF THE ISSUER, EMISSION ALLOWANCE MARKET
+PARTICIPANT, AUNCTION PLATFORM, AUCTIONEER OR AUCTION MONITOR
+a) Identificación | Name:
+REPSOL, S.A.
+b) LEI:
+BSYCX13Y0NOTV14V9N85
+1 / 2
+Formulario
+Standard form
+4. DATOS DE LA OPERACIÓN O LAS OPERACIONES (El siguiente cuadro se repetirá para: i) cada tipo de instrumento
+financiero; ii) cada tipo de operación; iii) cada fecha, y iv) cada lugar en que se hayan realizado operaciones) | DETAILS OF THE
+TRANSACTIONS (Table to be repeated for (i) each type of instrument; (ii) each type of transaction; (iii) each date; and (iv) each
+place where transactions have been conducted)
+Código de
+Identificación Naturaleza del
+del instrumento instrumento Naturaleza de
+Lugar de la operación
+financiero financiero la operación Fecha Volumen Precio Unitario Divisa
+...
+... ... ... ... ... ... ...
+Place of the
+Identification Nature of Nature of the Date Volume Unit Price Currency
+transaction
+code of the the financial transaction 4.d) 4.f) 4.g) 4.h)
+4.e)
+financial instrument 4.c)
+instrument 4.b)
+4.a)
+ES0173516115 Acción Compra 30/11/2026 XMAD 15000,00 28,41 EUR
+Total Agregado
+...
+15000,00 28,41
+Aggregated information
+5)
+Otra información | Additional information
+2 / 2

@@ -1,23 +1,62 @@
 import { Link, NavLink, Route, Routes } from "react-router-dom";
 import { SearchBox } from "./components/SearchBox";
-import { Empty } from "./components/ui";
+import { Avatar, Empty } from "./components/ui";
 import { Login, Register, SettingsPage } from "./pages/Account";
 import { Home } from "./pages/Home";
 import { PersonPage } from "./pages/Person";
 import { SearchResults } from "./pages/SearchResults";
 import { StockPage } from "./pages/Stock";
-import { useSession } from "./session";
+import { CURRENCIES, useSession } from "./session";
+import type { UserSettings } from "./api";
+
+function QuickPrefs() {
+  const { settings, saveSettings, lang } = useSession();
+  return (
+    <div className="quick-prefs">
+      <label className="visually-hidden" htmlFor="qp-cur">
+        Currency
+      </label>
+      <select
+        id="qp-cur"
+        className="pill-select"
+        value={settings.currency}
+        title={lang === "fr" ? "Devise d'affichage" : "Display currency"}
+        onChange={(e) => saveSettings({ ...settings, currency: e.target.value as UserSettings["currency"] })}
+      >
+        {CURRENCIES.map((c) => (
+          <option key={c} value={c}>
+            {c}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className="pill-btn"
+        title={lang === "fr" ? "Switch to English" : "Passer en français"}
+        onClick={() => saveSettings({ ...settings, language: lang === "fr" ? "en" : "fr" })}
+      >
+        {lang === "fr" ? "EN" : "FR"}
+      </button>
+    </div>
+  );
+}
 
 export function App() {
-  const { user } = useSession();
+  const { user, t } = useSession();
   return (
     <div className="app">
       <header className="topbar">
         <div className="topbar-inner">
-          <Link to="/" className="brand" aria-label="Fortuna, accueil">
-            <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
-              <circle cx="16" cy="16" r="14" fill="var(--series-1)" />
-              <path d="M16 2a14 14 0 0 1 14 14H16z" fill="var(--series-4)" />
+          <Link to="/" className="brand" aria-label="Fortuna">
+            <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+              <defs>
+                <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stopColor="var(--gold-1)" />
+                  <stop offset="1" stopColor="var(--gold-2)" />
+                </linearGradient>
+              </defs>
+              <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#g)" />
+              <path d="M9 22V10h13M9 16h9" stroke="var(--brand-ink)" strokeWidth="3" strokeLinecap="round" fill="none" />
             </svg>
             <span>Fortuna</span>
           </Link>
@@ -25,17 +64,22 @@ export function App() {
             <SearchBox />
           </div>
           <nav className="topnav">
+            <QuickPrefs />
             {user ? (
-              <NavLink to="/reglages" className="btn btn-ghost">
-                {user.display_name}
+              <NavLink to="/reglages" className="user-pill" title={t("nav.settings")}>
+                <Avatar name={user.display_name} size="sm" />
+                <span className="hide-sm">{user.display_name}</span>
               </NavLink>
             ) : (
               <>
+                <NavLink to="/reglages" className="btn btn-icon" title={t("nav.settings")} aria-label={t("nav.settings")}>
+                  ⚙
+                </NavLink>
                 <NavLink to="/connexion" className="btn btn-ghost">
-                  Connexion
+                  {t("nav.login")}
                 </NavLink>
                 <NavLink to="/inscription" className="btn btn-primary hide-sm">
-                  Créer un compte
+                  {t("nav.register")}
                 </NavLink>
               </>
             )}
@@ -51,14 +95,10 @@ export function App() {
           <Route path="/connexion" element={<Login />} />
           <Route path="/inscription" element={<Register />} />
           <Route path="/reglages" element={<SettingsPage />} />
-          <Route path="*" element={<Empty>Page introuvable.</Empty>} />
+          <Route path="*" element={<Empty>{t("common.notFound")}</Empty>} />
         </Routes>
       </main>
-      <footer className="footer muted small">
-        Données issues de sources officielles publiques : House Clerk & Senate eFD (STOCK Act), SEC EDGAR (13F, Form 4), HATVP.
-        Les montants STOCK Act sont déclarés par fourchette : valorisations et performances sont des estimations. Ceci n'est pas un
-        conseil en investissement.
-      </footer>
+      <footer className="footer muted small">{t("footer")}</footer>
     </div>
   );
 }

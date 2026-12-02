@@ -15,7 +15,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 
-HOLDING_SOURCES = {"sec_13f", "fr_hatvp"}
+HOLDING_SOURCES = {"sec_13f", "fr_hatvp", "uk_parliament"}
 ACQUIRE = {"BUY", "GRANT", "EXERCISE"}
 DISPOSE = {"SELL", "GIFT"}
 EPS = 1e-6
@@ -36,6 +36,7 @@ class Holding:
     shares: float | None
     value: float | None
     currency: str
+    is_floor: bool = False  # valeur plancher déclarée (« plus de 70 000 £ »)
 
 
 @dataclass
@@ -64,6 +65,7 @@ class Position:
     basis: str
     as_of: date | None
     first_date: date | None
+    is_floor: bool = False
 
     @property
     def avg_cost_usd(self) -> float | None:
@@ -158,7 +160,8 @@ def _holdings_positions(rows: list[Holding], book: PriceBook) -> dict[int, Posit
                 st = state.setdefault(sid, {"shares": 0.0, "cost": 0.0, "first": as_of})
                 if shares is None:
                     # pas de quantité : on suit la valeur déclarée (coût = valeur à la date de déclaration)
-                    st.update(shares=None, cost=value_usd or 0.0, value=value_usd, px=None, as_of=as_of)
+                    st.update(shares=None, cost=value_usd or 0.0, value=value_usd, px=None, as_of=as_of,
+                              floor=h.is_floor)
                     continue
                 prev = st["shares"] or 0.0
                 delta = shares - prev
@@ -181,7 +184,7 @@ def _holdings_positions(rows: list[Holding], book: PriceBook) -> dict[int, Posit
                 then = book.close_usd(sid, st["as_of"])
                 value = (st.get("value") or 0.0) * (price_now / then) if price_now and then else (st.get("value") or 0.0)
             out[sid] = Position(sid, st["shares"], max(st["cost"], 0.0), value, price_now or st.get("px"), 0.0,
-                                "holdings", st["as_of"], st["first"])
+                                "holdings", st["as_of"], st["first"], bool(st.get("floor")))
     return out
 
 
@@ -252,6 +255,33 @@ def compute_positions(holdings: list[Holding], txs: list[Tx], book: PriceBook) -
     return list(merged.values())
 
 
+def tx_amount_usd(t: Tx, book: PriceBook) -> float | None:
+    """Montant d'une opération en USD : montant déclaré (milieu de fourchette), sinon quantité x prix."""
+    fx = book.fx_usd(t.currency, t.tx_date) or (1.0 if t.currency == "USD" else None)
+    if t.amount and fx:
+        return t.amount * fx
+    if t.shares and t.price and fx:
+        return t.shares * t.price * fx
+    if t.shares and t.security_id is not None:
+        px = book.close_usd(t.security_id, t.tx_date)
+        return t.shares * px if px else None
+    return None
+
+
+def activity_stats(txs: list[Tx], book: PriceBook) -> dict:
+    """Flux déclarés : nombre et volume (USD) des achats et des ventes, première opération."""
+    out = {"n_buys": 0, "n_sells": 0, "buy_volume_usd": 0.0, "sell_volume_usd": 0.0, "first_activity": None}
+    for t in txs:
+        if t.tx_type not in ("BUY", "SELL"):
+            continue
+        side = "buy" if t.tx_type == "BUY" else "sell"
+        out[f"n_{side}s"] += 1
+        out[f"{side}_volume_usd"] += tx_amount_usd(t, book) or 0.0
+        if out["first_activity"] is None or t.tx_date < out["first_activity"]:
+            out["first_activity"] = t.tx_date
+    return out
+
+
 def summarize(positions: list[Position]) -> dict:
     held = [p for p in positions if p.value_usd > 0]
     total = sum(p.value_usd for p in held)
@@ -265,4 +295,5 @@ def summarize(positions: list[Position]) -> dict:
         "realized_usd": sum(p.realized_usd for p in positions),
         "perf_pct": (value_with_cost / cost - 1) * 100 if cost > 0 else None,
         "n_positions": len(held),
+        "has_floor_values": any(p.is_floor for p in held),
     }

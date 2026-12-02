@@ -1,11 +1,13 @@
 # CLAUDE.md — Fortuna
 
 Fortuna collecte les **déclarations officielles** d'achats/ventes d'actions et de portefeuilles de personnes
-influentes (élus, investisseurs, dirigeants) aux **États-Unis, Canada, France et Italie**, les stocke dans
-**PostgreSQL**, calcule portefeuilles / valorisation / performance, et les affiche dans une app web
-(profils avec camembert, historique, secteurs, recherche par nom ou par action, comptes utilisateurs).
+influentes (élus, investisseurs, dirigeants) aux **États-Unis, Canada, Royaume-Uni, France, Allemagne, Espagne
+et Italie**, les stocke dans **PostgreSQL**, calcule portefeuilles / valorisation / performance / flux, et les
+affiche dans une app web (profils avec photo et camembert, activité achats/ventes, historique, secteurs,
+recherche par nom ou par action, comptes utilisateurs avec devise et langue).
 
-Langue du projet : **français** (UI, commentaires, messages de log). Code et identifiants en anglais.
+Langue du projet : **français** (commentaires, messages de log). Code et identifiants en anglais.
+Interface bilingue **FR / EN** (`services/frontend/src/i18n.ts`).
 
 ## Architecture (docker compose)
 
@@ -13,10 +15,11 @@ Langue du projet : **français** (UI, commentaires, messages de log). Code et id
 gateway (nginx + React build)  :8080   /api/* -> api:8000   /auth/* -> auth:8001   /* -> SPA
 api            services/api        FastAPI, lecture seule (profils, positions, secteurs, recherche, détenteurs)
 auth           services/auth       FastAPI, comptes (argon2 + JWT HS256), réglages, personnes suivies
-collector-us   services/collector  SOURCES=us_house,us_senate      (STOCK Act)
-collector-sec  services/collector  SOURCES=sec_13f,sec_form4       (SEC EDGAR)
-collector-eu   services/collector  SOURCES=fr_hatvp[,fr_amf]       (HATVP, AMF expérimental)
-market         services/market     OpenFIGI, secteurs SEC, cours Yahoo/Stooq, change, splits, calcul
+collector-us   services/collector  SOURCES=us_house,us_senate,us_oge   (STOCK Act, OGE 278-T : Président, ministres)
+collector-sec  services/collector  SOURCES=sec_13f,sec_form4            (SEC EDGAR)
+collector-eu   services/collector  SOURCES=fr_hatvp,uk_parliament,de_bafin,es_cnmv[,fr_amf]
+market         services/market     OpenFIGI (CUSIP/ISIN), secteurs SEC, cours Yahoo/Stooq, change BCE, splits,
+                                   calcul, photos Wikidata
 migrate        image market        applique db/migrations/*.sql puis s'arrête
 postgres       postgres:16
 common         services/common     package partagé fortuna_common (config, DB, HTTP rate-limité, store)
@@ -30,16 +33,24 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
 1. Collecteur : télécharge la source officielle → parse → `persons`/`person_identifiers`,
    `securities`, `transactions` (opérations) ou `holdings` (photos de portefeuille). Idempotent :
    `ingested_documents` (doc déjà traité) + contraintes `UNIQUE(source, source_ref[, line_no])`.
-2. `market` : CUSIP→ticker (OpenFIGI, fusionne les doublons via `store.merge_securities`), secteur
-   (SIC SEC → `fortuna_common/sectors.py`), cours/splits/devise (Yahoo, secours Stooq), taux de change.
-3. `market/analytics.py` (fonctions pures) → `positions` + `person_stats`. Tout est converti en **USD** ;
-   le frontend convertit dans la devise de l'utilisateur via `/api/fx`.
+2. `market` (`python -m market pipeline`) : taux de change officiels **BCE** (Yahoo en secours), CUSIP→ticker
+   et ISIN→ticker local (OpenFIGI, code de place par pays `jobs.EXCH`), rapprochement **par nom** des
+   déclarations sans identifiant (OGE, registre britannique) avec l'index des tickers SEC (`normalize_issuer`,
+   exact et non ambigu uniquement), secteur (SIC SEC → `fortuna_common/sectors.py`), cours/splits/devise
+   (Yahoo, secours Stooq), puis calcul, puis photos (`market/photos.py`).
+3. `market/analytics.py` (fonctions pures) → `positions` + `person_stats` (valorisation, performance ET flux :
+   `n_buys`, `n_sells`, `buy_volume_usd`, `sell_volume_usd`, `profile_kind` = portfolio | activity | empty).
+   Tout est converti en **USD** ; le frontend convertit dans la devise de l'utilisateur via `/api/fx`
+   (`useSession().money(v, {from})` accepte n'importe quelle devise d'origine).
 
 ### Règles de calcul (market/analytics.py)
-- **holdings** (sec_13f, fr_hatvp) : la dernière photo fait foi ; coût moyen reconstitué de photo en photo
+- **holdings** (sec_13f, fr_hatvp, uk_parliament) : la dernière photo fait foi ; coût moyen reconstitué de photo en photo
   (prix implicite = valeur/quantité) ; titre absent d'une photo = position soldée. HATVP sans quantité :
   coût = valeur déclarée, valeur actuelle indexée sur le cours.
-- **transactions** (us_house, us_senate, sec_form4, fr_amf) : rejeu chronologique au coût moyen pondéré ;
+- Registre britannique : seules les participations > 70 000 £ (ou > 15 % du capital) sont déclarées, sans
+  montant → valeur plancher 70 000 £ (`positions.is_floor`, affichée « ≥ »).
+- **transactions** (us_house, us_senate, us_oge, sec_form4, fr_amf, de_bafin, es_cnmv) : rejeu chronologique au
+  coût moyen pondéré ;
   quantité STOCK Act = milieu de fourchette ÷ cours du jour ; Form 4 : `shares_after` fait foi.
 - Quantités ramenées à la base actuelle via `splits`. La photo prime sur les transactions pour un même titre.
 
@@ -53,12 +64,21 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
 | SEC EDGAR Form 4 | `sec_form4` | opérations d'initiés | XML brut = `primaryDocument` sans préfixe `xslF345X0n/` |
 | HATVP open data | `fr_hatvp` | participations financières (DI) | photos, pas de transactions ; rapprochement nom→ticker via `companies_eu.yaml` |
 | AMF BDIF | `fr_amf` | déclarations dirigeants | **expérimental, désactivé** ; URL de listing non documentée (`AMF_LIST_URL`) |
+| OGE (US) | `us_oge` | 278-T du Président, VP, ministres… | API JSON `extapps2.oge.gov/201/Presiden.nsf/API.xsp/v3/rest` + PDF ; **scans OCR** (Trump) : parseur tolérant (dates « 9/1812026 », « salo »), montants rattachés aux fourchettes officielles |
+| UK Parliament | `uk_parliament` | registre des intérêts (Shareholdings) | `interests-api.parliament.uk`, pages de **20 max** quel que soit `Take` ; photos officielles `members-api…/Thumbnail` |
+| BaFin (DE) | `de_bafin` | Directors' Dealings (art. 19 MAR) | export CSV par initiale d'émetteur (cookie de session), ~1 an d'historique ; prix moyen + volume agrégé |
+| CNMV (ES) | `es_cnmv` | notifications dirigeants (art. 19 MAR) | liste `Directivos-Resultado.aspx?fechad=…&fechah=…&page=n` puis PDF « Standard Form » |
 
 - Investisseurs/dirigeants suivis : `services/collector/collector/registry.yaml` (`cik` connu ou
   `edgar_name` résolu via la recherche EDGAR ; entrée ignorée si introuvable). Les élus sont découverts
   automatiquement.
 - Canada / Italie : pas d'API officielle gratuite pour les élus (Commissaire à l'éthique, Camera/Senato = PDF)
   ni pour SEDI / CONSOB internal dealing → couverts via les gestionnaires qui déposent des 13F à la SEC.
+- Royaume-Uni : pas de source gratuite pour les dirigeants (RNS payant). Allemagne / Espagne : les déclarations
+  de patrimoine des élus (Bundestag, Congreso) ne sont pas exploitables (PDF/HTML sans actions cotées) → on
+  couvre les dirigeants via BaFin et CNMV.
+- Photos : source officielle si disponible (UK, HATVP), sinon portrait Wikidata P18 (Wikimedia Commons), validé
+  par catégorie/pays (`photos.pick_entity`) ; personnes morales (`persons.is_entity`) sans photo.
 - SEC : `SEC_USER_AGENT` obligatoire ("Nom email"), ≤ 10 req/s (limites dans `fortuna_common/http.py`).
 
 ## Commandes
@@ -99,8 +119,11 @@ npm run typecheck
   (les f-strings ne servent qu'à assembler des fragments constants).
 - Un document en erreur ne doit pas bloquer une collecte : `mark_ingested(..., "error", détail)` et continuer.
 - `market_symbol` = symbole Yahoo (`BRK-B`, `MC.PA`, `ENI.MI`, `RY.TO`) via `store.market_symbol_for`.
-- Frontend : appels uniquement via `src/api.ts` ; montants USD affichés avec `useSession().money()`
-  (conversion devise utilisateur) ; montants natifs avec `fmtNative`. Graphiques : palette catégorielle
+- Frontend : appels uniquement via `src/api.ts` ; tout montant passe par `useSession().money(v, {from, compact})`
+  (conversion vers la devise de l'utilisateur, jamais d'affichage en devise d'origine) ; textes via
+  `useSession().t("clé")` (clés dans `i18n.ts`, FR et EN obligatoires — le typage l'impose) ; secteurs, rôles et
+  organisations produits en français côté serveur sont traduits à l'affichage (`sectorLabel`, `roleLabel`,
+  `orgLabel`). Profils `activity` (seulement des opérations) : KPI de flux + graphique mensuel achats/ventes. Graphiques : palette catégorielle
   `--series-1..8` dans l'ordre (validée daltonisme), au-delà de 8 → « Autres » ; type d'opération toujours
   icône + libellé, jamais la couleur seule. Thèmes clair/sombre via `data-theme` sur `<html>`.
 - Auth : JWT `Authorization: Bearer`, `JWT_SECRET` ≥ 32 caractères obligatoire ; mots de passe argon2 ;
@@ -119,6 +142,10 @@ npm run typecheck
   prend plusieurs passages (`ENRICH_MAX_MINUTES`), les plus grosses positions sont traitées en premier.
 - Certains déposants 13F déclarent encore en milliers après 2023 : corrigé par le prix implicite médian.
 - Ne pas usurper un User-Agent de navigateur pour contourner une limitation de débit.
+- Wikimedia (Wikidata/Commons) répond 429 depuis les IP de datacenter partagées : les photos se remplissent au
+  fil des passages (`PHOTOS_MAX_PER_RUN`), coupe-circuit sur 429.
+- OGE : beaucoup de 278-T ne sont pas téléchargeables (« Request this Document ») ; seuls les liens PDF directs
+  sont traités. Les obligations municipales (majorité des lignes de Trump) n'ont pas de ticker.
 - `seed_demo.py` écrit des cours simulés : ne jamais le lancer sur une base réelle (ou `--purge` ensuite).
 - Les services api et auth ont tous deux un package `app` : dans un même venv, le test d'intégration charge
   auth par chemin de fichier.

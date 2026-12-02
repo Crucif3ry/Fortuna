@@ -1,6 +1,6 @@
 // Client HTTP des microservices (via la passerelle nginx : /api -> api, /auth -> auth)
 
-export type Country = "US" | "CA" | "FR" | "IT";
+export type Country = "US" | "CA" | "FR" | "IT" | "GB" | "DE" | "ES";
 export type Category = "politician" | "investor" | "executive";
 export type TxType = "BUY" | "SELL" | "EXCHANGE" | "GRANT" | "EXERCISE" | "GIFT" | "OTHER";
 
@@ -24,6 +24,16 @@ export interface PersonSummary {
   last_activity: string | null;
   top_sector: string | null;
   unlisted_value_usd: number;
+  is_entity: boolean;
+  photo_source: string | null;
+  n_buys: number;
+  n_sells: number;
+  buy_volume_usd: number;
+  sell_volume_usd: number;
+  first_activity: string | null;
+  n_declared_holdings: number;
+  profile_kind: "portfolio" | "activity" | "empty";
+  has_floor_values: boolean;
 }
 
 export interface SourceInfo {
@@ -58,6 +68,24 @@ export interface Position {
   basis: "holdings" | "transactions";
   as_of: string | null;
   first_date: string | null;
+  is_floor: boolean;
+}
+
+export interface Activity {
+  monthly: { month: string; buy_usd: number; sell_usd: number; n_buys: number; n_sells: number }[];
+  top: {
+    ticker: string;
+    market_symbol: string | null;
+    name: string;
+    sector: string | null;
+    n_buys: number;
+    n_sells: number;
+    buy_usd: number;
+    sell_usd: number;
+    last_date: string;
+  }[];
+  sectors: { sector: string; buy_usd: number; sell_usd: number; n: number }[];
+  n_traded: number;
 }
 
 export interface SectorRow {
@@ -122,6 +150,7 @@ export interface SecurityHit {
 export interface PersonHit {
   slug: string;
   full_name: string;
+  photo_url?: string | null;
   country: Country;
   category: Category;
   organization: string | null;
@@ -131,6 +160,7 @@ export interface PersonHit {
 export interface Holder {
   slug: string;
   full_name: string;
+  photo_url?: string | null;
   country: Country;
   category: Category;
   role: string | null;
@@ -158,6 +188,7 @@ export interface FeedItem {
   security_name: string | null;
   slug: string;
   full_name: string;
+  photo_url?: string | null;
   country: Country;
   category: Category;
 }
@@ -187,6 +218,7 @@ export interface SecurityDetail {
     source_url: string | null;
     slug: string;
     full_name: string;
+    photo_url?: string | null;
     country: Country;
   }[];
   prices: { date: string; close: number }[];
@@ -199,11 +231,12 @@ export interface Overview {
 }
 
 export interface UserSettings {
-  currency: "USD" | "EUR" | "CAD";
+  currency: "USD" | "EUR" | "CAD" | "GBP" | "CHF";
   theme: "system" | "light" | "dark";
   default_country: "ALL" | Country;
   hide_small_positions: boolean;
   email_alerts: boolean;
+  language: "fr" | "en";
 }
 
 export interface User {
@@ -215,6 +248,7 @@ export interface User {
 export interface Favorite {
   slug: string;
   full_name: string;
+  photo_url?: string | null;
   country: Country;
   category: Category;
   role: string | null;
@@ -273,13 +307,14 @@ export const api = {
     request<{ total: number; items: Transaction[]; snapshots: Snapshot[] }>(
       `/api/persons/${encodeURIComponent(slug)}/transactions${qs(p)}`,
     ),
+  activity: (slug: string) => request<Activity>(`/api/persons/${encodeURIComponent(slug)}/activity`),
   unlisted: (slug: string) => request<UnlistedHolding[]>(`/api/persons/${encodeURIComponent(slug)}/unlisted`),
   search: (q: string) => request<{ persons: PersonHit[]; securities: SecurityHit[] }>(`/api/search${qs({ q })}`),
   holders: (q: string, country?: string) =>
     request<{ securities: SecurityHit[]; holders: Holder[] }>(`/api/holders${qs({ q, country })}`),
   security: (symbol: string) => request<SecurityDetail>(`/api/securities/${encodeURIComponent(symbol)}`),
   recent: (p: { country?: string; type?: string; limit?: number }) => request<FeedItem[]>(`/api/transactions/recent${qs(p)}`),
-  fx: () => request<Record<string, number>>("/api/fx"),
+  fx: () => request<Record<string, number | string | null>>("/api/fx"),
 
   register: (b: { email: string; password: string; display_name: string }) =>
     request<{ token: string; user: User; settings: UserSettings }>("/auth/register", { method: "POST", body: JSON.stringify(b) }),

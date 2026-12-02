@@ -27,6 +27,8 @@ class PersonIn:
     organization: str | None = None
     party: str | None = None
     photo_url: str | None = None
+    is_entity: bool = False
+    wikidata_id: str | None = None
 
 
 @dataclass
@@ -78,10 +80,14 @@ class HoldingIn:
     raw: dict[str, Any] = field(default_factory=dict)
 
 
+MARKET_SUFFIX = {"FR": ".PA", "IT": ".MI", "CA": ".TO", "GB": ".L", "DE": ".DE", "ES": ".MC"}
+
+
 def market_symbol_for(ticker: str, country: str | None) -> str:
-    """Symbole Yahoo : BRK.B -> BRK-B ; MC (FR) -> MC.PA ; ENI (IT) -> ENI.MI ; RY (CA) -> RY.TO."""
-    t = ticker.strip().upper()
-    suffix = {"FR": ".PA", "IT": ".MI", "CA": ".TO"}.get(country or "US", "")
+    """Symbole Yahoo : BRK.B -> BRK-B ; MC (FR) -> MC.PA ; ENI (IT) -> ENI.MI ; RY (CA) -> RY.TO ;
+    SHEL (GB) -> SHEL.L ; SAP (DE) -> SAP.DE ; REP (ES) -> REP.MC."""
+    t = ticker.strip().upper().replace("/", "-")
+    suffix = MARKET_SUFFIX.get(country or "US", "")
     if suffix and t.endswith(suffix):
         return t
     if not suffix:
@@ -98,9 +104,12 @@ def upsert_person(conn: Connection, p: PersonIn) -> int:
         pid = row[0]
         conn.execute(text("""
             UPDATE persons SET role=COALESCE(:role, role), organization=COALESCE(:org, organization),
-                   party=COALESCE(:party, party), photo_url=COALESCE(:photo, photo_url), updated_at=now()
+                   party=COALESCE(:party, party), photo_url=COALESCE(:photo, photo_url),
+                   photo_source=CASE WHEN CAST(:photo AS TEXT) IS NOT NULL THEN :source ELSE photo_source END,
+                   wikidata_id=COALESCE(wikidata_id, :wd), is_entity=(is_entity OR :entity), updated_at=now()
             WHERE id=:id"""),
-            {"role": p.role, "org": p.organization, "party": p.party, "photo": p.photo_url, "id": pid})
+            {"role": p.role, "org": p.organization, "party": p.party, "photo": p.photo_url, "id": pid,
+             "source": p.source, "wd": p.wikidata_id, "entity": p.is_entity})
         return pid
 
     base = slugify(p.full_name) or "personne"
@@ -109,10 +118,12 @@ def upsert_person(conn: Connection, p: PersonIn) -> int:
         n += 1
         slug = f"{base}-{n}"
     pid = conn.execute(text("""
-        INSERT INTO persons (slug, full_name, category, country, role, organization, party, photo_url)
-        VALUES (:slug, :name, :cat, :country, :role, :org, :party, :photo) RETURNING id"""),
+        INSERT INTO persons (slug, full_name, category, country, role, organization, party, photo_url, photo_source,
+                             is_entity, wikidata_id)
+        VALUES (:slug, :name, :cat, :country, :role, :org, :party, :photo, :psrc, :entity, :wd) RETURNING id"""),
         {"slug": slug, "name": p.full_name, "cat": p.category, "country": p.country, "role": p.role,
-         "org": p.organization, "party": p.party, "photo": p.photo_url}).scalar_one()
+         "org": p.organization, "party": p.party, "photo": p.photo_url,
+         "psrc": p.source if p.photo_url else None, "entity": p.is_entity, "wd": p.wikidata_id}).scalar_one()
     conn.execute(text("INSERT INTO person_identifiers (person_id, source, external_id) VALUES (:p, :s, :e)"),
                  {"p": pid, "s": p.source, "e": p.external_id})
     return pid
@@ -127,6 +138,8 @@ def upsert_security(conn: Connection, s: SecurityIn) -> int:
         row = conn.execute(text("SELECT id FROM securities WHERE cusip=:c"), {"c": s.cusip}).first()
     if not row and s.market_symbol:
         row = conn.execute(text("SELECT id FROM securities WHERE market_symbol=:m"), {"m": s.market_symbol}).first()
+    if not row and s.isin:
+        row = conn.execute(text("SELECT id FROM securities WHERE isin=:i ORDER BY id LIMIT 1"), {"i": s.isin}).first()
     if row:
         sid = row[0]
         conn.execute(text("""

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, type PersonHit, type SecurityHit } from "../api";
-import { CATEGORY_LABEL, COUNTRY_FLAG } from "../format";
+import { categoryLabel, COUNTRY_FLAG } from "../format";
 import { useSession } from "../session";
+import { Avatar } from "./ui";
 
 type Item = { kind: "person"; p: PersonHit } | { kind: "security"; s: SecurityHit } | { kind: "holders"; q: string };
 
@@ -13,7 +14,7 @@ export function SearchBox({ large = false, autoFocus = false }: { large?: boolea
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const nav = useNavigate();
-  const { money } = useSession();
+  const { money, t, lang } = useSession();
   const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -75,8 +76,8 @@ export function SearchBox({ large = false, autoFocus = false }: { large?: boolea
         type="search"
         value={q}
         autoFocus={autoFocus}
-        placeholder="Nom (Pelosi, Buffett…) ou action (ALPHABET, NVDA, LVMH…)"
-        aria-label="Rechercher une personne ou une action"
+        placeholder={t("search.placeholder")}
+        aria-label={t("search.aria")}
         onChange={(e) => setQ(e.target.value)}
         onFocus={() => items.length && setOpen(true)}
         onKeyDown={(e) => {
@@ -108,28 +109,29 @@ export function SearchBox({ large = false, autoFocus = false }: { large?: boolea
             >
               {it.kind === "person" && (
                 <>
-                  <span className="hit-kind">Personne</span>
+                  <span className="hit-kind">
+                    <Avatar url={it.p.photo_url} name={it.p.full_name} size="sm" />
+                  </span>
                   <span className="hit-main">
                     {COUNTRY_FLAG[it.p.country]} {it.p.full_name}
                   </span>
                   <span className="hit-sub">
-                    {it.p.organization ?? CATEGORY_LABEL[it.p.category]} · {money(it.p.total_value_usd, true)}
+                    {it.p.organization ?? categoryLabel(lang, it.p.category)}
+                    {it.p.total_value_usd ? ` · ${money(it.p.total_value_usd, true)}` : ""}
                   </span>
                 </>
               )}
               {it.kind === "security" && (
                 <>
-                  <span className="hit-kind">Action</span>
+                  <span className="hit-kind"><span className="ticker-chip">{t("search.stock")}</span></span>
                   <span className="hit-main">
                     <b>{it.s.ticker}</b> {it.s.name}
                   </span>
-                  <span className="hit-sub">{it.s.holders ?? 0} détenteur(s)</span>
+                  <span className="hit-sub">{it.s.holders ?? 0} {t("search.holders")}</span>
                 </>
               )}
               {it.kind === "holders" && (
-                <span className="hit-main">
-                  Voir tous les détenteurs de « {it.q} » →
-                </span>
+                <span className="hit-main hit-all">{t("search.allHolders", { q: it.q })}</span>
               )}
             </li>
           ))}

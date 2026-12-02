@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from market.analytics import Holding, PriceBook, Tx, compute_positions, ownership_key, summarize
+from market.analytics import Holding, PriceBook, Tx, activity_stats, compute_positions, ownership_key, summarize
 
 
 def book(**kw) -> PriceBook:
@@ -107,3 +107,27 @@ def test_normalize_issuer():
     assert normalize_issuer("CHUBB LIMITED") == normalize_issuer("Chubb Ltd") == "chubb"
     assert normalize_issuer("Kraft Heinz Co") == normalize_issuer("Kraft Heinz Co/The") == "kraft heinz"
     assert normalize_issuer("Procter & Gamble Co") == "procter and gamble"
+
+
+def test_activity_stats_converts_to_usd():
+    txs = [
+        Tx("us_house", date(2024, 1, 10), "BUY", 1, None, None, 8000.5, "USD"),
+        Tx("de_bafin", date(2024, 2, 1), "SELL", 2, 100, 50.0, 5000.0, "EUR"),
+        Tx("es_cnmv", date(2024, 3, 1), "BUY", 3, 10, 20.0, None, "EUR"),
+        Tx("sec_form4", date(2023, 5, 1), "GIFT", 4, 10, None, None, "USD"),
+    ]
+    b = book(fx={"EUR": [(date(2024, 1, 1), 1.1)]})
+    a = activity_stats(txs, b)
+    assert (a["n_buys"], a["n_sells"]) == (2, 1)
+    assert a["buy_volume_usd"] == pytest.approx(8000.5 + 200 * 1.1)
+    assert a["sell_volume_usd"] == pytest.approx(5000 * 1.1)
+    assert a["first_activity"] == date(2024, 1, 10)
+
+
+def test_floor_values_are_flagged():
+    hs = [Holding("uk_parliament", "1:a", date(2026, 1, 1), 5, None, 70000, "GBP", True)]
+    b = book(prices={5: [(date(2026, 1, 1), 10.0), (date(2026, 6, 1), 12.0)]}, currency={5: "GBP"},
+             fx={"GBP": [(date(2026, 1, 1), 1.3)]})
+    (p,) = compute_positions(hs, [], b)
+    assert p.is_floor and p.value_usd == pytest.approx(70000 * 1.3 * 1.2)
+    assert summarize([p])["has_floor_values"]

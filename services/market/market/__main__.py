@@ -19,7 +19,7 @@ from fortuna_common.http import RateLimitedClient
 from fortuna_common.logs import setup_logging
 from fortuna_common.migrate import wait_for_db
 
-from . import jobs
+from . import jobs, photos
 
 log = logging.getLogger("market")
 _running = threading.Lock()
@@ -31,12 +31,16 @@ def pipeline() -> None:
         return
     http = RateLimitedClient()
     try:
-        for step in (jobs.enrich, jobs.refresh_prices):
+        for step in (jobs.refresh_fx, jobs.enrich, jobs.refresh_prices):
             try:
                 step(http)
             except Exception:  # noqa: BLE001 — une source de marché indisponible ne bloque pas le calcul
                 log.exception("Étape %s en erreur", step.__name__)
         jobs.compute_all()
+        try:
+            photos.refresh_photos(http)
+        except Exception:  # noqa: BLE001
+            log.exception("Photos en erreur")
     finally:
         http.close()
         _running.release()

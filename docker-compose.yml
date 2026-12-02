@@ -3,9 +3,9 @@
 #   gateway (nginx + frontend React) :8080
 #     ├── /api  -> api      (FastAPI, lecture : profils, recherche, détenteurs)
 #     └── /auth -> auth     (FastAPI, comptes, JWT, réglages, favoris)
-#   collector-us   STOCK Act : House Clerk + Senate eFD
+#   collector-us   STOCK Act (House Clerk, Senate eFD) + OGE 278-T (Président, ministres)
 #   collector-sec  SEC EDGAR : 13F + Form 4
-#   collector-eu   HATVP (+ AMF expérimental)
+#   collector-eu   HATVP (FR), Parlement britannique (GB), BaFin (DE), CNMV (ES) (+ AMF expérimental)
 #   market         OpenFIGI, secteurs SEC, cours Yahoo/Stooq, change, calcul des portefeuilles
 #   migrate        applique db/migrations puis s'arrête
 #   postgres       base unique
@@ -83,11 +83,13 @@ services:
     restart: unless-stopped
     environment:
       <<: *python-env
-      SOURCES: us_house,us_senate
+      SOURCES: us_house,us_senate,us_oge
       SCHEDULE_CRON: ${COLLECT_US_CRON:-17 */6 * * *}
       HOUSE_YEARS: ${HOUSE_YEARS:-}
       HOUSE_MAX_DOCS_PER_RUN: ${HOUSE_MAX_DOCS_PER_RUN:-500}
       SENATE_LOOKBACK_DAYS: ${SENATE_LOOKBACK_DAYS:-730}
+      OGE_SINCE: ${OGE_SINCE:-2025-01-20}
+      OGE_MAX_DOCS_PER_RUN: ${OGE_MAX_DOCS_PER_RUN:-80}
     depends_on: *after-migrate
 
   collector-sec:
@@ -109,10 +111,11 @@ services:
     restart: unless-stopped
     environment:
       <<: *python-env
-      SOURCES: ${EU_SOURCES:-fr_hatvp}
-      SCHEDULE_CRON: ${COLLECT_EU_CRON:-29 4 * * 1}
+      SOURCES: ${EU_SOURCES:-fr_hatvp,uk_parliament,de_bafin,es_cnmv}
+      SCHEDULE_CRON: ${COLLECT_EU_CRON:-29 4 * * *}
       HATVP_MANDATES: ${HATVP_MANDATES:-depute,senateur,gouvernement,europe}
       AMF_COMPANIES: ${AMF_COMPANIES:-LVMH,KERING,HERMES,L'OREAL,TOTALENERGIES}
+      CNMV_LOOKBACK_DAYS: ${CNMV_LOOKBACK_DAYS:-90}
     depends_on:
       <<: *after-migrate
       collector-us:

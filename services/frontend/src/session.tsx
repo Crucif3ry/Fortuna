@@ -1,5 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, setToken, type User, type UserSettings } from "./api";
+import { locale } from "./format";
+import { translate, type Lang, type TKey } from "./i18n";
+
+export const CURRENCIES = ["USD", "EUR", "GBP", "CAD", "CHF"] as const;
+
+function browserLang(): Lang {
+  try {
+    return navigator.language?.toLowerCase().startsWith("fr") ? "fr" : "en";
+  } catch {
+    return "fr";
+  }
+}
 
 const DEFAULT_SETTINGS: UserSettings = {
   currency: "USD",
@@ -7,6 +19,7 @@ const DEFAULT_SETTINGS: UserSettings = {
   default_country: "ALL",
   hide_small_positions: false,
   email_alerts: false,
+  language: browserLang(),
 };
 const TOKEN_KEY = "fortuna.token";
 const LOCAL_SETTINGS_KEY = "fortuna.settings";
@@ -28,30 +41,45 @@ function writeLocal(key: string, v: unknown) {
   }
 }
 
+export interface MoneyOpts {
+  compact?: boolean;
+  /** devise d'origine du montant (USD par défaut) */
+  from?: string;
+}
+
 interface Session {
   user: User | null;
   settings: UserSettings;
+  lang: Lang;
   favorites: Set<string>;
   ready: boolean;
   fx: Record<string, number>;
+  fxDate: string | null;
+  t: (key: TKey, vars?: Record<string, string | number>) => string;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, displayName: string) => Promise<void>;
   logout: () => void;
   saveSettings: (s: UserSettings) => Promise<void>;
   setUser: (u: User) => void;
   toggleFavorite: (slug: string) => Promise<void>;
-  /** Formate un montant exprimé en USD dans la devise choisie par l'utilisateur. */
-  money: (usd: number | null | undefined, compact?: boolean) => string;
+  /** Montant converti dans la devise d'affichage (depuis USD, ou depuis opts.from). */
+  money: (value: number | null | undefined, opts?: MoneyOpts | boolean) => string;
+  /** Convertit un montant vers la devise d'affichage (nombre brut, pour les graphiques). */
+  convert: (value: number, from?: string) => number | null;
+  currency: string;
 }
 
 const Ctx = createContext<Session | null>(null);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [settings, setSettings] = useState<UserSettings>(readLocal<UserSettings>(LOCAL_SETTINGS_KEY) ?? DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<UserSettings>({
+    ...DEFAULT_SETTINGS,
+    ...(readLocal<Partial<UserSettings>>(LOCAL_SETTINGS_KEY) ?? {}),
+  });
   const [favorites, setFavorites] = useState<Set<string>>(new Set());
   const [ready, setReady] = useState(false);
-  const [fx, setFx] = useState<Record<string, number>>({ USD: 1 });
+  const [fxRaw, setFxRaw] = useState<Record<string, number | string | null>>({ USD: 1 });
 
   const loadFavorites = useCallback(async () => {
     try {
@@ -62,7 +90,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    api.fx().then(setFx).catch(() => undefined);
+    api.fx().then(setFxRaw).catch(() => undefined);
     const token = readLocal<string>(TOKEN_KEY);
     if (!token) {
       setReady(true);
@@ -73,7 +101,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       .me()
       .then(async (r) => {
         setUser(r.user);
-        setSettings(r.settings);
+        setSettings({ ...DEFAULT_SETTINGS, ...r.settings });
         await loadFavorites();
       })
       .catch(() => {
@@ -83,11 +111,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       .finally(() => setReady(true));
   }, [loadFavorites]);
 
-  // thème : appliqué sur <html data-theme>
   useEffect(() => {
     const root = document.documentElement;
     if (settings.theme === "system") root.removeAttribute("data-theme");
     else root.setAttribute("data-theme", settings.theme);
+    root.setAttribute("lang", settings.language);
     writeLocal(LOCAL_SETTINGS_KEY, settings);
   }, [settings]);
 
@@ -96,21 +124,33 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setToken(r.token);
       writeLocal(TOKEN_KEY, r.token);
       setUser(r.user);
-      setSettings(r.settings);
+      setSettings({ ...DEFAULT_SETTINGS, ...r.settings });
       await loadFavorites();
     },
     [loadFavorites],
   );
 
   const value = useMemo<Session>(() => {
-    const rate = fx[settings.currency] ?? 1;
+    const fx: Record<string, number> = {};
+    for (const [k, v] of Object.entries(fxRaw)) if (typeof v === "number") fx[k] = v;
+    const lang = settings.language;
+    // devise demandée sans taux disponible : on reste en USD plutôt que d'afficher un montant faux
     const currency = fx[settings.currency] ? settings.currency : "USD";
+    const convert = (value: number, from = "USD") => {
+      const inUsd = from === "USD" ? value : fx[from] ? value * fx[from] : null;
+      return inUsd === null ? null : inUsd / (fx[currency] ?? 1);
+    };
     return {
       user,
       settings,
+      lang,
       favorites,
       ready,
       fx,
+      fxDate: typeof fxRaw._date === "string" ? fxRaw._date : null,
+      currency,
+      t: (key, vars) => translate(lang, key, vars),
+      convert,
       login: async (email, password) => onAuth(await api.login({ email, password })),
       register: async (email, password, display_name) => onAuth(await api.register({ email, password, display_name })),
       logout: () => {
@@ -120,7 +160,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setFavorites(new Set());
       },
       saveSettings: async (s) => {
-        setSettings(user ? await api.saveSettings(s) : s);
+        setSettings(s); // effet immédiat, même hors ligne
+        if (user) setSettings({ ...DEFAULT_SETTINGS, ...(await api.saveSettings(s)) });
       },
       setUser,
       toggleFavorite: async (slug) => {
@@ -129,17 +170,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         else await api.addFavorite(slug);
         await loadFavorites();
       },
-      money: (usd, compact = false) => {
-        if (usd === null || usd === undefined || Number.isNaN(usd)) return "—";
-        return new Intl.NumberFormat("fr-FR", {
+      money: (v, opts) => {
+        const o: MoneyOpts = typeof opts === "boolean" ? { compact: opts } : opts ?? {};
+        if (v === null || v === undefined || Number.isNaN(v)) return "—";
+        const from = o.from ?? "USD";
+        let amount = convert(v, from);
+        let cur: string = currency;
+        if (amount === null) {
+          amount = v; // taux inconnu : montant d'origine
+          cur = from;
+        }
+        return new Intl.NumberFormat(locale(lang), {
           style: "currency",
-          currency,
-          notation: compact ? "compact" : "standard",
-          maximumFractionDigits: compact ? 1 : Math.abs(usd / rate) < 100 ? 2 : 0,
-        }).format(usd / rate);
+          currency: cur,
+          notation: o.compact ? "compact" : "standard",
+          maximumFractionDigits: o.compact ? 1 : Math.abs(amount) < 100 ? 2 : 0,
+        }).format(amount);
       },
     };
-  }, [user, settings, favorites, ready, fx, onAuth, loadFavorites]);
+  }, [user, settings, favorites, ready, fxRaw, onAuth, loadFavorites]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

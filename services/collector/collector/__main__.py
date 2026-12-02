@@ -17,15 +17,20 @@ from apscheduler.triggers.cron import CronTrigger
 from fortuna_common.logs import setup_logging
 from fortuna_common.migrate import wait_for_db
 
+from .connectors.de_bafin import DeBafinConnector
+from .connectors.es_cnmv import EsCnmvConnector
 from .connectors.fr_amf import FrAmfConnector
 from .connectors.fr_hatvp import FrHatvpConnector
 from .connectors.sec_13f import Sec13FConnector
 from .connectors.sec_form4 import SecForm4Connector
 from .connectors.us_house import UsHouseConnector
+from .connectors.uk_parliament import UkParliamentConnector
+from .connectors.us_oge import UsOgeConnector
 from .connectors.us_senate import UsSenateConnector
 
 CONNECTORS = {c.name: c for c in (Sec13FConnector, SecForm4Connector, UsHouseConnector, UsSenateConnector,
-                                  FrHatvpConnector, FrAmfConnector)}
+                                  UsOgeConnector, FrHatvpConnector, FrAmfConnector, UkParliamentConnector,
+                                  DeBafinConnector, EsCnmvConnector)}
 log = logging.getLogger("collector")
 
 

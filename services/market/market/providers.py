@@ -22,29 +22,34 @@ class RateLimited(Exception):
     """Le fournisseur refuse nos requêtes (HTTP 429) : inutile d'insister pendant ce passage."""
 
 
-def openfigi_map_cusips(http: RateLimitedClient, cusips: list[str]) -> dict[str, dict]:
-    """Renvoie {cusip: {ticker, name, figi, exchCode}} pour les CUSIP reconnus (lots de 10)."""
+def openfigi_map(http: RateLimitedClient, jobs: list[dict]) -> list[dict | None]:
+    """Résout des identifiants (CUSIP, ISIN…) via OpenFIGI. Renvoie, pour chaque job, {ticker, name, figi, exchCode}."""
     key = os.environ.get("OPENFIGI_API_KEY")
     headers = {"Content-Type": "application/json"}
     if key:
         headers["X-OPENFIGI-APIKEY"] = key
     batch = 100 if key else 10
-    out: dict[str, dict] = {}
-    for i in range(0, len(cusips), batch):
-        chunk = cusips[i:i + batch]
-        jobs = [{"idType": "ID_CUSIP", "idValue": c, "exchCode": "US"} for c in chunk]
-        r = http.post("https://api.openfigi.com/v3/mapping", json=jobs, headers=headers)
+    out: list[dict | None] = []
+    for i in range(0, len(jobs), batch):
+        chunk = jobs[i:i + batch]
+        r = http.post("https://api.openfigi.com/v3/mapping", json=chunk, headers=headers)
         if r.status_code != 200:
             log.warning("OpenFIGI HTTP %s", r.status_code)
+            out += [None] * len(chunk)
             continue
-        for cusip, res in zip(chunk, r.json()):
+        for res in r.json():
             data = res.get("data") or []
             equity = [d for d in data if (d.get("marketSector") or "").lower() == "equity"] or data
-            if equity:
-                d = equity[0]
-                out[cusip] = {"ticker": d.get("ticker"), "name": d.get("name"), "figi": d.get("figi"),
-                              "exchCode": d.get("exchCode")}
+            d = equity[0] if equity else None
+            out.append({"ticker": d.get("ticker"), "name": d.get("name"), "figi": d.get("figi"),
+                        "exchCode": d.get("exchCode")} if d and d.get("ticker") else None)
     return out
+
+
+def openfigi_map_cusips(http: RateLimitedClient, cusips: list[str]) -> dict[str, dict]:
+    """Renvoie {cusip: {ticker, name, figi, exchCode}} pour les CUSIP reconnus (cotation US)."""
+    res = openfigi_map(http, [{"idType": "ID_CUSIP", "idValue": c, "exchCode": "US"} for c in cusips])
+    return {c: m for c, m in zip(cusips, res) if m}
 
 
 def sec_ticker_index(http: RateLimitedClient) -> dict[str, dict]:
@@ -63,6 +68,38 @@ def sec_sic(http: RateLimitedClient, cik: str) -> tuple[int | None, str | None]:
         return int(d.get("sic") or 0) or None, d.get("sicDescription")
     except ValueError:
         return None, d.get("sicDescription")
+
+
+def ecb_rates(http: RateLimitedClient, start: date, currencies: list[str]) -> dict[str, list[tuple[date, float]]]:
+    """Taux de référence officiels de la BCE convertis en « 1 unité de devise = x USD ».
+
+    La BCE publie des cours contre l'euro (devise par EUR) : USD/EUR donne directement le taux de l'euro ;
+    pour une autre devise X, 1 X = (USD par EUR) / (X par EUR) USD.
+    """
+    wanted = sorted({c for c in currencies if c not in ("USD", "EUR")} | {"USD"})
+    url = (f"https://data-api.ecb.europa.eu/service/data/EXR/D.{'+'.join(wanted)}.EUR.SP00.A"
+           f"?startPeriod={start.isoformat()}&format=csvdata")
+    r = http.get(url, retries=2)
+    if r.status_code != 200:
+        log.warning("BCE HTTP %s", r.status_code)
+        return {}
+    per_eur: dict[date, dict[str, float]] = {}
+    for row in csv.DictReader(io.StringIO(r.text)):
+        try:
+            per_eur.setdefault(date.fromisoformat(row["TIME_PERIOD"]), {})[row["CURRENCY"]] = float(row["OBS_VALUE"])
+        except (KeyError, ValueError):
+            continue
+    out: dict[str, list[tuple[date, float]]] = {}
+    for d in sorted(per_eur):
+        q = per_eur[d]
+        usd = q.get("USD")
+        if not usd:
+            continue
+        out.setdefault("EUR", []).append((d, usd))
+        for cur, v in q.items():
+            if cur != "USD" and v:
+                out.setdefault(cur, []).append((d, usd / v))
+    return out
 
 
 def _ts(d: date) -> int:

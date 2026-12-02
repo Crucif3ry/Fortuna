@@ -1,6 +1,6 @@
 # Correspondance nom de société -> ticker pour les déclarations sans ticker (HATVP, AMF).
 # alias : formes normalisées (minuscules, sans accents) recherchées dans le nom déclaré.
-# Couvre le CAC 40, une partie du SBF 120, le FTSE MIB et quelques grandes valeurs US/CA souvent déclarées.
+# Couvre le CAC 40, le FTSE 100, le DAX, l'IBEX 35 (principales valeurs), une partie du SBF 120, le FTSE MIB et quelques grandes valeurs US/CA souvent déclarées.
 - { ticker: AI,    country: FR, sector: Matériaux, name: Air Liquide, alias: [air liquide] }
 - { ticker: AIR,   country: FR, sector: Industrie, name: Airbus, alias: [airbus] }
 - { ticker: MT,    country: FR, sector: Matériaux, name: ArcelorMittal, alias: [arcelormittal, arcelor mittal] }
@@ -118,3 +118,115 @@
 - { ticker: RY,    country: CA, sector: Finance, name: Royal Bank of Canada, alias: [royal bank of canada, banque royale] }
 - { ticker: TD,    country: CA, sector: Finance, name: Toronto-Dominion Bank, alias: [toronto dominion] }
 - { ticker: SHOP,  country: CA, sector: Technologie, name: Shopify, alias: [shopify] }
+# ---- Royaume-Uni (LSE)
+- { ticker: SHEL, country: GB, sector: Énergie, name: "Shell", alias: [shell plc, shell, royal dutch shell] }
+- { ticker: AZN, country: GB, sector: Santé, name: "AstraZeneca", alias: [astrazeneca] }
+- { ticker: HSBA, country: GB, sector: Finance, name: "HSBC", alias: [hsbc holdings, hsbc] }
+- { ticker: ULVR, country: GB, sector: Biens de consommation de base, name: "Unilever", alias: [unilever] }
+- { ticker: BP, country: GB, sector: Énergie, name: "BP", alias: [bp plc] }
+- { ticker: GSK, country: GB, sector: Santé, name: "GSK", alias: [gsk, glaxosmithkline] }
+- { ticker: RIO, country: GB, sector: Matériaux, name: "Rio Tinto", alias: [rio tinto] }
+- { ticker: BATS, country: GB, sector: Biens de consommation de base, name: "British American Tobacco", alias: [british american tobacco] }
+- { ticker: DGE, country: GB, sector: Biens de consommation de base, name: "Diageo", alias: [diageo] }
+- { ticker: LSEG, country: GB, sector: Finance, name: "London Stock Exchange Group", alias: [london stock exchange] }
+- { ticker: REL, country: GB, sector: Industrie, name: "RELX", alias: [relx] }
+- { ticker: BARC, country: GB, sector: Finance, name: "Barclays", alias: [barclays] }
+- { ticker: LLOY, country: GB, sector: Finance, name: "Lloyds Banking Group", alias: [lloyds banking, lloyds] }
+- { ticker: NWG, country: GB, sector: Finance, name: "NatWest Group", alias: [natwest] }
+- { ticker: VOD, country: GB, sector: Communication, name: "Vodafone", alias: [vodafone] }
+- { ticker: BT-A, country: GB, sector: Communication, name: "BT Group", alias: [bt group] }
+- { ticker: RR, country: GB, sector: Industrie, name: "Rolls-Royce", alias: [rolls royce] }
+- { ticker: BA, country: GB, sector: Industrie, name: "BAE Systems", alias: [bae systems] }
+- { ticker: TSCO, country: GB, sector: Biens de consommation de base, name: "Tesco", alias: [tesco] }
+- { ticker: SBRY, country: GB, sector: Biens de consommation de base, name: "Sainsbury's", alias: [sainsbury] }
+- { ticker: AV, country: GB, sector: Finance, name: "Aviva", alias: [aviva] }
+- { ticker: LGEN, country: GB, sector: Finance, name: "Legal & General", alias: [legal and general, legal general] }
+- { ticker: PRU, country: GB, sector: Finance, name: "Prudential", alias: [prudential plc] }
+- { ticker: GLEN, country: GB, sector: Matériaux, name: "Glencore", alias: [glencore] }
+- { ticker: AAL, country: GB, sector: Matériaux, name: "Anglo American", alias: [anglo american] }
+- { ticker: NG, country: GB, sector: Services publics, name: "National Grid", alias: [national grid] }
+- { ticker: SSE, country: GB, sector: Services publics, name: "SSE", alias: [sse plc] }
+- { ticker: CNA, country: GB, sector: Services publics, name: "Centrica", alias: [centrica] }
+- { ticker: IMB, country: GB, sector: Biens de consommation de base, name: "Imperial Brands", alias: [imperial brands] }
+- { ticker: RKT, country: GB, sector: Biens de consommation de base, name: "Reckitt", alias: [reckitt] }
+- { ticker: III, country: GB, sector: Finance, name: "3i Group", alias: [3i group] }
+- { ticker: EXPN, country: GB, sector: Industrie, name: "Experian", alias: [experian] }
+- { ticker: CPG, country: GB, sector: Consommation discrétionnaire, name: "Compass Group", alias: [compass group] }
+- { ticker: LAND, country: GB, sector: Immobilier, name: "Land Securities", alias: [land securities, landsec] }
+- { ticker: MKS, country: GB, sector: Consommation discrétionnaire, name: "Marks and Spencer", alias: [marks and spencer, marks spencer] }
+- { ticker: NXT, country: GB, sector: Consommation discrétionnaire, name: "Next", alias: [next plc] }
+- { ticker: JD, country: GB, sector: Consommation discrétionnaire, name: "JD Sports", alias: [jd sports] }
+- { ticker: OCDO, country: GB, sector: Biens de consommation de base, name: "Ocado", alias: [ocado] }
+- { ticker: WPP, country: GB, sector: Communication, name: "WPP", alias: [wpp] }
+- { ticker: ITV, country: GB, sector: Communication, name: "ITV", alias: [itv] }
+- { ticker: HLN, country: GB, sector: Santé, name: "Haleon", alias: [haleon] }
+- { ticker: IAG, country: GB, sector: Industrie, name: "International Airlines Group", alias: [international airlines group] }
+- { ticker: AUTO, country: GB, sector: Communication, name: "Auto Trader", alias: [auto trader] }
+- { ticker: WISE, country: GB, sector: Finance, name: "Wise", alias: [wise plc] }
+- { ticker: SMT, country: GB, sector: Finance, name: "Scottish Mortgage Investment Trust", alias: [scottish mortgage] }
+# ---- Allemagne (Xetra)
+- { ticker: SAP, country: DE, sector: Technologie, name: "SAP", alias: [sap se, sap] }
+- { ticker: SIE, country: DE, sector: Industrie, name: "Siemens", alias: [siemens ag, siemens aktiengesellschaft, siemens] }
+- { ticker: ALV, country: DE, sector: Finance, name: "Allianz", alias: [allianz] }
+- { ticker: DTE, country: DE, sector: Communication, name: "Deutsche Telekom", alias: [deutsche telekom] }
+- { ticker: MBG, country: DE, sector: Consommation discrétionnaire, name: "Mercedes-Benz Group", alias: [mercedes benz] }
+- { ticker: BMW, country: DE, sector: Consommation discrétionnaire, name: "BMW", alias: [bayerische motoren werke, bmw] }
+- { ticker: VOW3, country: DE, sector: Consommation discrétionnaire, name: "Volkswagen", alias: [volkswagen] }
+- { ticker: BAS, country: DE, sector: Matériaux, name: "BASF", alias: [basf] }
+- { ticker: BAYN, country: DE, sector: Santé, name: "Bayer", alias: [bayer ag, bayer] }
+- { ticker: ADS, country: DE, sector: Consommation discrétionnaire, name: "adidas", alias: [adidas] }
+- { ticker: MUV2, country: DE, sector: Finance, name: "Munich Re", alias: [munchener ruckversicherung, munich re] }
+- { ticker: DBK, country: DE, sector: Finance, name: "Deutsche Bank", alias: [deutsche bank] }
+- { ticker: CBK, country: DE, sector: Finance, name: "Commerzbank", alias: [commerzbank] }
+- { ticker: IFX, country: DE, sector: Technologie, name: "Infineon", alias: [infineon] }
+- { ticker: DHL, country: DE, sector: Industrie, name: "DHL Group", alias: [deutsche post, dhl group] }
+- { ticker: RWE, country: DE, sector: Services publics, name: "RWE", alias: [rwe] }
+- { ticker: EOAN, country: DE, sector: Services publics, name: "E.ON", alias: [e on se, eon] }
+- { ticker: HEN3, country: DE, sector: Biens de consommation de base, name: "Henkel", alias: [henkel] }
+- { ticker: BEI, country: DE, sector: Biens de consommation de base, name: "Beiersdorf", alias: [beiersdorf] }
+- { ticker: MRK, country: DE, sector: Santé, name: "Merck KGaA", alias: [merck kgaa] }
+- { ticker: FRE, country: DE, sector: Santé, name: "Fresenius", alias: [fresenius se] }
+- { ticker: SHL, country: DE, sector: Santé, name: "Siemens Healthineers", alias: [siemens healthineers] }
+- { ticker: ENR, country: DE, sector: Industrie, name: "Siemens Energy", alias: [siemens energy] }
+- { ticker: DB1, country: DE, sector: Finance, name: "Deutsche Börse", alias: [deutsche borse] }
+- { ticker: VNA, country: DE, sector: Immobilier, name: "Vonovia", alias: [vonovia] }
+- { ticker: P911, country: DE, sector: Consommation discrétionnaire, name: "Porsche", alias: [dr ing h c f porsche, porsche ag] }
+- { ticker: ZAL, country: DE, sector: Consommation discrétionnaire, name: "Zalando", alias: [zalando] }
+- { ticker: RHM, country: DE, sector: Industrie, name: "Rheinmetall", alias: [rheinmetall] }
+- { ticker: MTX, country: DE, sector: Industrie, name: "MTU Aero Engines", alias: [mtu aero] }
+- { ticker: CON, country: DE, sector: Consommation discrétionnaire, name: "Continental", alias: [continental ag] }
+- { ticker: HEI, country: DE, sector: Matériaux, name: "Heidelberg Materials", alias: [heidelberg materials, heidelbergcement] }
+- { ticker: PUM, country: DE, sector: Consommation discrétionnaire, name: "Puma", alias: [puma se] }
+- { ticker: LHA, country: DE, sector: Industrie, name: "Lufthansa", alias: [lufthansa] }
+- { ticker: SIX2, country: DE, sector: Industrie, name: "Sixt", alias: [sixt se, sixt] }
+- { ticker: SY1, country: DE, sector: Matériaux, name: "Symrise", alias: [symrise] }
+- { ticker: HNR1, country: DE, sector: Finance, name: "Hannover Rück", alias: [hannover ruck] }
+# ---- Espagne (BME)
+- { ticker: SAN, country: ES, sector: Finance, name: "Banco Santander", alias: [banco santander, santander] }
+- { ticker: BBVA, country: ES, sector: Finance, name: "BBVA", alias: [banco bilbao vizcaya, bbva] }
+- { ticker: ITX, country: ES, sector: Consommation discrétionnaire, name: "Inditex", alias: [industria de diseno textil, inditex] }
+- { ticker: IBE, country: ES, sector: Services publics, name: "Iberdrola", alias: [iberdrola] }
+- { ticker: TEF, country: ES, sector: Communication, name: "Telefónica", alias: [telefonica] }
+- { ticker: REP, country: ES, sector: Énergie, name: "Repsol", alias: [repsol] }
+- { ticker: CABK, country: ES, sector: Finance, name: "CaixaBank", alias: [caixabank] }
+- { ticker: AMS, country: ES, sector: Technologie, name: "Amadeus", alias: [amadeus it] }
+- { ticker: FER, country: ES, sector: Industrie, name: "Ferrovial", alias: [ferrovial] }
+- { ticker: ACS, country: ES, sector: Industrie, name: "ACS", alias: [acs actividades, acs] }
+- { ticker: AENA, country: ES, sector: Industrie, name: "Aena", alias: [aena] }
+- { ticker: ELE, country: ES, sector: Services publics, name: "Endesa", alias: [endesa] }
+- { ticker: NTGY, country: ES, sector: Services publics, name: "Naturgy", alias: [naturgy] }
+- { ticker: GRF, country: ES, sector: Santé, name: "Grifols", alias: [grifols] }
+- { ticker: SAB, country: ES, sector: Finance, name: "Banco Sabadell", alias: [banco de sabadell, sabadell] }
+- { ticker: BKT, country: ES, sector: Finance, name: "Bankinter", alias: [bankinter] }
+- { ticker: MAP, country: ES, sector: Finance, name: "Mapfre", alias: [mapfre] }
+- { ticker: CLNX, country: ES, sector: Communication, name: "Cellnex", alias: [cellnex] }
+- { ticker: RED, country: ES, sector: Services publics, name: "Redeia", alias: [redeia, red electrica] }
+- { ticker: ENG, country: ES, sector: Services publics, name: "Enagás", alias: [enagas] }
+- { ticker: ACX, country: ES, sector: Matériaux, name: "Acerinox", alias: [acerinox] }
+- { ticker: SCYR, country: ES, sector: Industrie, name: "Sacyr", alias: [sacyr] }
+- { ticker: MEL, country: ES, sector: Consommation discrétionnaire, name: "Meliá Hotels", alias: [melia hotels] }
+- { ticker: LOG, country: ES, sector: Industrie, name: "Logista", alias: [logista] }
+- { ticker: PHM, country: ES, sector: Santé, name: "PharmaMar", alias: [pharma mar] }
+- { ticker: ROVI, country: ES, sector: Santé, name: "Laboratorios Rovi", alias: [laboratorios farmaceuticos rovi, rovi] }
+- { ticker: R4, country: ES, sector: Finance, name: "Renta 4 Banco", alias: [renta 4] }
+- { ticker: MCM, country: ES, sector: Matériaux, name: "Miquel y Costas", alias: [miquel y costas] }

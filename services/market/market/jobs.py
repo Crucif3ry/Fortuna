@@ -16,7 +16,7 @@ from fortuna_common.sectors import sector_from_sic
 from fortuna_common.store import market_symbol_for, merge_securities
 
 from . import providers
-from .analytics import Holding, PriceBook, Tx, compute_positions, ownership_key, summarize
+from .analytics import Holding, PriceBook, Tx, activity_stats, compute_positions, ownership_key, summarize
 
 log = logging.getLogger("market.jobs")
 FX_SYMBOLS = {"EUR": "EURUSD=X", "CAD": "CADUSD=X", "GBP": "GBPUSD=X", "CHF": "CHFUSD=X"}
@@ -29,18 +29,29 @@ def enrich(http: RateLimitedClient, budget_minutes: float | None = None) -> None
     deadline = time.monotonic() + budget * 60
     while time.monotonic() < deadline and _map_cusips(http, 100):
         pass
+    while time.monotonic() < deadline and _map_isins(http, 100):
+        pass
+    try:
+        _link_by_name(http)
+    except Exception:  # noqa: BLE001
+        log.exception("Rapprochement par nom en erreur")
     while time.monotonic() < deadline and _sec_sectors(http, 100):
         pass
 
 
+# code de place OpenFIGI par pays (ISIN -> ticker local)
+EXCH = {"DE": "GY", "ES": "SM", "GB": "LN", "FR": "FP", "IT": "IM", "CA": "CT"}
+_ABBREV = {"cos": "companies", "hldgs": "holdings", "hldg": "holding", "intl": "international", "natl": "national",
+           "svc": "services", "svcs": "services", "instrs": "instruments", "matls": "materials", "inds": "industries",
+           "mfg": "manufacturing", "ppty": "property", "tr": "trust", "grp": "group", "cmnty": "community"}
 _SUFFIX = {"inc", "incorporated", "corp", "corporation", "co", "company", "ltd", "limited", "plc", "nv", "sa",
            "ag", "se", "lp", "llc", "the", "de", "new", "hldgs", "holdings", "group", "cl", "class", "a", "b",
-           "com", "ord", "shs"}
+           "com", "ord", "shs", "and"}
 
 
 def normalize_issuer(name: str) -> str:
     """'CHUBB LIMITED' / 'Chubb Ltd' -> 'chubb' (pour rapprocher un émetteur 13F de l'index SEC)."""
-    words = re.sub(r"[^a-z0-9 ]+", " ", name.lower().replace("&", " and ")).split()
+    words = [_ABBREV.get(w, w) for w in re.sub(r"[^a-z0-9 ]+", " ", name.lower().replace("&", " and ")).split()]
     while words and words[-1] in _SUFFIX:
         words.pop()
     return " ".join(w for w in words if w != "the")
@@ -95,6 +106,71 @@ def _map_cusips(http: RateLimitedClient, limit: int) -> int:
                           {"t": ticker, "m": ms, "f": m.get("figi"), "e": m.get("exchCode"), "id": r["id"]})
     log.info("OpenFIGI : %d/%d CUSIP associés à un ticker", len(mapping), len(rows))
     return len(rows)
+
+
+def _apply_ticker(c, sid: int, ticker: str, country: str, figi: str | None, exch: str | None) -> None:
+    ticker = ticker.upper().replace("/", "-") if country != "US" else ticker.upper().replace("/", ".")
+    ms = market_symbol_for(ticker, country)
+    existing = fetch_one(c, "SELECT id FROM securities WHERE market_symbol=:m AND id<>:id", m=ms, id=sid)
+    if existing:
+        merge_securities(c, existing["id"], sid)
+    else:
+        c.execute(text("UPDATE securities SET ticker=:t, market_symbol=:m, figi=COALESCE(:f, figi), "
+                       "exchange=COALESCE(:e, exchange) WHERE id=:id"),
+                  {"t": ticker, "m": ms, "f": figi, "e": exch, "id": sid})
+
+
+def _map_isins(http: RateLimitedClient, limit: int) -> int:
+    """ISIN -> ticker local (Xetra, BME, LSE…) via OpenFIGI, pour les titres issus de BaFin / CNMV."""
+    with transaction() as c:
+        rows = fetch_all(c, """SELECT id, isin, COALESCE(country, 'US') AS country FROM securities
+                               WHERE ticker IS NULL AND isin IS NOT NULL AND cusip IS NULL
+                               AND (enriched_at IS NULL OR enriched_at < now() - interval '30 days')
+                               ORDER BY id LIMIT :l""", l=limit)
+    if not rows:
+        return 0
+    res = providers.openfigi_map(http, [{"idType": "ID_ISIN", "idValue": r["isin"],
+                                         **({"exchCode": EXCH[r["country"]]} if r["country"] in EXCH else {})}
+                                        for r in rows])
+    with transaction() as c:
+        for r, m in zip(rows, res):
+            c.execute(text("UPDATE securities SET enriched_at=now() WHERE id=:id"), {"id": r["id"]})
+            if m:
+                _apply_ticker(c, r["id"], m["ticker"], r["country"], m.get("figi"), m.get("exchCode"))
+    log.info("OpenFIGI : %d/%d ISIN associés à un ticker", sum(1 for m in res if m), len(rows))
+    return len(rows)
+
+
+def _link_by_name(http: RateLimitedClient, limit: int = 3000) -> None:
+    """Déclarations sans identifiant (OGE, registre britannique…) : rattachement par nom exact à l'index SEC."""
+    with transaction() as c:
+        rows = fetch_all(c, """
+            SELECT DISTINCT split_part(asset_description, ' — ', 1) AS name FROM transactions
+            WHERE security_id IS NULL AND source IN ('us_oge', 'uk_parliament', 'us_house', 'us_senate')
+            UNION
+            SELECT DISTINCT asset_description FROM holdings WHERE security_id IS NULL AND source IN ('uk_parliament')
+            LIMIT :l""", l=limit)
+    if not rows:
+        return
+    names = _name_index(http)
+    linked = 0
+    for r in rows:
+        tickers = names.get(normalize_issuer(r["name"]), set())
+        if len(tickers) != 1:
+            continue
+        ticker = next(iter(tickers))
+        meta = _ticker_index.get(ticker) or {}
+        with transaction() as c:
+            ms = market_symbol_for(ticker, "US")
+            sec = fetch_one(c, "SELECT id FROM securities WHERE market_symbol=:m", m=ms)
+            sid = sec["id"] if sec else c.execute(text(
+                "INSERT INTO securities (ticker, market_symbol, name, cik, country, currency) "
+                "VALUES (:t, :m, :n, :cik, 'US', 'USD') RETURNING id"),
+                {"t": ticker, "m": ms, "n": meta.get("title", ticker).title(), "cik": meta.get("cik")}).scalar_one()
+            for table, col in (("transactions", "split_part(asset_description, ' — ', 1)"), ("holdings", "asset_description")):
+                linked += c.execute(text(f"UPDATE {table} SET security_id=:s WHERE security_id IS NULL AND {col}=:n"),
+                                    {"s": sid, "n": r["name"]}).rowcount
+    log.info("Rapprochement par nom : %d lignes rattachées à un titre coté", linked)
 
 
 def _sec_sectors(http: RateLimitedClient, limit: int) -> int:
@@ -174,35 +250,41 @@ def refresh_prices(http: RateLimitedClient, limit: int = 2000) -> None:
         if not closes:
             log.debug("Aucun cours pour %s", s["market_symbol"])
     log.info("Cours vérifiés pour %d/%d titres", done, len(secs))
-    _refresh_fx(http)
 
 
 def _refresh_fx(http: RateLimitedClient) -> None:
+    """Taux de change : référence officielle BCE (quotidienne), Yahoo en secours pour les devises non couvertes."""
     with transaction() as c:
         currencies = {r["currency"] for r in fetch_all(c, """
             SELECT DISTINCT currency FROM securities UNION SELECT DISTINCT currency FROM holdings
-            UNION SELECT DISTINCT currency FROM transactions""")} | {"EUR", "CAD"}
+            UNION SELECT DISTINCT currency FROM transactions""")} | {"EUR", "CAD", "GBP", "CHF"}
         last = {r["currency"]: r["d"] for r in fetch_all(c, "SELECT currency, max(date) d FROM fx_rates GROUP BY currency")}
+    currencies -= {"USD"}
     today = date.today()
-    for cur in sorted(currencies - {"USD"}):
-        sym = FX_SYMBOLS.get(cur)
-        if not sym:
-            continue
-        start = (last[cur] + timedelta(days=1)) if cur in last else date(2015, 1, 1)
-        if start > today:
-            continue
-        try:
-            hist = providers.yahoo_history(http, sym, start, today)
-        except providers.RateLimited:
-            log.warning("Taux de change %s indisponibles (HTTP 429)", cur)
-            return
-        if not hist:
-            continue
+    start = min((last.get(cur, date(2015, 1, 1)) for cur in currencies), default=date(2015, 1, 1))
+    series = providers.ecb_rates(http, start, sorted(currencies)) if start <= today else {}
+    for cur in sorted(currencies):
+        rows = series.get(cur)
+        if not rows:
+            sym = FX_SYMBOLS.get(cur)
+            if not sym:
+                continue
+            try:
+                hist = providers.yahoo_history(http, sym, last.get(cur, date(2015, 1, 1)), today)
+            except providers.RateLimited:
+                log.warning("Taux de change %s indisponibles (HTTP 429)", cur)
+                continue
+            rows = hist["closes"] if hist else []
         with transaction() as c:
-            for d, rate in hist["closes"]:
+            for d, rate in rows:
                 c.execute(text("""INSERT INTO fx_rates (currency, date, rate_usd) VALUES (:c, :d, :r)
                                   ON CONFLICT (currency, date) DO UPDATE SET rate_usd=EXCLUDED.rate_usd"""),
                           {"c": cur, "d": d, "r": rate})
+    log.info("Taux de change à jour : %s", ", ".join(sorted(currencies)))
+
+
+def refresh_fx(http: RateLimitedClient) -> None:
+    _refresh_fx(http)
 
 
 # ---------------------------------------------------------------- analytique
@@ -245,8 +327,9 @@ def compute_all() -> int:
 
 def compute_person(c, pid: int, book: PriceBook, sectors: dict[int, str | None]) -> None:
     holdings = [Holding(r["source"], r["source_ref"], r["as_of_date"], r["security_id"], _f(r["shares"]),
-                        _f(r["value"]), r["currency"])
-                for r in fetch_all(c, """SELECT source, source_ref, as_of_date, security_id, shares, value, currency
+                        _f(r["value"]), r["currency"], bool(r["is_floor"]))
+                for r in fetch_all(c, """SELECT source, source_ref, as_of_date, security_id, shares, value, currency,
+                                                COALESCE((raw->>'min_value')::boolean, FALSE) AS is_floor
                                          FROM holdings WHERE person_id=:p""", p=pid)]
     txs = [Tx(r["source"], r["tx_date"], r["tx_type"], r["security_id"], _f(r["shares"]), _f(r["price"]),
               _f(r["amount"]), r["currency"], _f(r["shares_after"]),
@@ -262,12 +345,12 @@ def compute_person(c, pid: int, book: PriceBook, sectors: dict[int, str | None])
     for p in positions:
         c.execute(text("""
             INSERT INTO positions (person_id, security_id, shares, avg_cost_usd, cost_usd, price_usd, value_usd,
-                unrealized_usd, realized_usd, perf_pct, weight_pct, basis, as_of, first_date)
-            VALUES (:p, :s, :sh, :avg, :cost, :px, :val, :unr, :real, :perf, :w, :basis, :asof, :first)"""),
+                unrealized_usd, realized_usd, perf_pct, weight_pct, basis, as_of, first_date, is_floor)
+            VALUES (:p, :s, :sh, :avg, :cost, :px, :val, :unr, :real, :perf, :w, :basis, :asof, :first, :floor)"""),
             {"p": pid, "s": p.security_id, "sh": p.shares, "avg": p.avg_cost_usd, "cost": p.cost_usd,
              "px": p.price_usd, "val": p.value_usd, "unr": p.unrealized_usd, "real": p.realized_usd,
              "perf": p.perf_pct, "w": (p.value_usd / total * 100) if total else None, "basis": p.basis,
-             "asof": p.as_of, "first": p.first_date})
+             "asof": p.as_of, "first": p.first_date, "floor": p.is_floor})
     by_sector: Counter = Counter()
     for p in positions:
         by_sector[sectors.get(p.security_id) or "Non classé"] += p.value_usd
@@ -281,19 +364,35 @@ def compute_person(c, pid: int, book: PriceBook, sectors: dict[int, str | None])
         p=pid)["v"]
     meta = fetch_one(c, """SELECT (SELECT count(*) FROM transactions WHERE person_id=:p) n,
                                   GREATEST((SELECT max(tx_date) FROM transactions WHERE person_id=:p),
-                                           (SELECT max(as_of_date) FROM holdings WHERE person_id=:p)) last""", p=pid)
+                                           (SELECT max(as_of_date) FROM holdings WHERE person_id=:p)) last,
+                                  (SELECT count(*) FROM holdings h WHERE person_id=:p AND as_of_date =
+                                     (SELECT max(as_of_date) FROM holdings h2 WHERE h2.person_id=:p
+                                      AND h2.source=h.source)) n_holdings""", p=pid)
+    act = activity_stats(txs, book)
+    # portefeuille connu : photos déclarées, ou Form 4 (quantité détenue après chaque opération)
+    known = meta["n_holdings"] or any(t.source == "sec_form4" and t.shares_after is not None for t in txs)
+    kind = "portfolio" if known else ("activity" if meta["n"] else "empty")
     c.execute(text("""
         INSERT INTO person_stats (person_id, total_value_usd, total_cost_usd, unrealized_usd, realized_usd, perf_pct,
-            n_positions, n_transactions, last_activity, top_sector, unlisted_value_usd, computed_at)
-        VALUES (:p, :tv, :tc, :u, :r, :perf, :np, :nt, :last, :top, :unl, now())
+            n_positions, n_transactions, last_activity, top_sector, unlisted_value_usd, n_buys, n_sells,
+            buy_volume_usd, sell_volume_usd, first_activity, n_declared_holdings, profile_kind, has_floor_values,
+            computed_at)
+        VALUES (:p, :tv, :tc, :u, :r, :perf, :np, :nt, :last, :top, :unl, :nb, :ns, :bv, :sv, :first, :nh, :kind,
+            :floor, now())
         ON CONFLICT (person_id) DO UPDATE SET total_value_usd=EXCLUDED.total_value_usd,
             total_cost_usd=EXCLUDED.total_cost_usd, unrealized_usd=EXCLUDED.unrealized_usd,
             realized_usd=EXCLUDED.realized_usd, perf_pct=EXCLUDED.perf_pct, n_positions=EXCLUDED.n_positions,
             n_transactions=EXCLUDED.n_transactions, last_activity=EXCLUDED.last_activity,
-            top_sector=EXCLUDED.top_sector, unlisted_value_usd=EXCLUDED.unlisted_value_usd, computed_at=now()"""),
+            top_sector=EXCLUDED.top_sector, unlisted_value_usd=EXCLUDED.unlisted_value_usd,
+            n_buys=EXCLUDED.n_buys, n_sells=EXCLUDED.n_sells, buy_volume_usd=EXCLUDED.buy_volume_usd,
+            sell_volume_usd=EXCLUDED.sell_volume_usd, first_activity=EXCLUDED.first_activity,
+            n_declared_holdings=EXCLUDED.n_declared_holdings, profile_kind=EXCLUDED.profile_kind,
+            has_floor_values=EXCLUDED.has_floor_values, computed_at=now()"""),
         {"p": pid, "tv": stats["total_value_usd"], "tc": stats["total_cost_usd"], "u": stats["unrealized_usd"],
          "r": stats["realized_usd"], "perf": stats["perf_pct"], "np": stats["n_positions"], "nt": meta["n"],
-         "last": meta["last"], "top": top_sector, "unl": unlisted or 0})
+         "last": meta["last"], "top": top_sector, "unl": unlisted or 0, "nb": act["n_buys"], "ns": act["n_sells"],
+         "bv": act["buy_volume_usd"], "sv": act["sell_volume_usd"], "first": act["first_activity"],
+         "nh": meta["n_holdings"], "kind": kind, "floor": stats["has_floor_values"]})
 
 
 def ingest_changed_since_last_compute() -> bool:

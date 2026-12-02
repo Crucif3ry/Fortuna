@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Category, Country, TxType } from "../api";
-import { CATEGORY_LABEL, COUNTRY_FLAG, COUNTRY_LABEL, TX_LABEL } from "../format";
+import { categoryLabel, COUNTRY_FLAG, countryLabel, txLabel } from "../format";
+import { useSession } from "../session";
 
 export function Kpi({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: string }) {
   return (
@@ -14,24 +15,27 @@ export function Kpi({ label, value, sub, tone }: { label: string; value: ReactNo
 }
 
 export function CountryTag({ country }: { country: Country }) {
+  const { lang } = useSession();
   return (
-    <span className="tag" title={COUNTRY_LABEL[country]}>
+    <span className="tag" title={countryLabel(lang, country)}>
       {COUNTRY_FLAG[country]} {country}
     </span>
   );
 }
 
 export function CategoryTag({ category }: { category: Category }) {
-  return <span className={`tag tag-${category}`}>{CATEGORY_LABEL[category]}</span>;
+  const { lang } = useSession();
+  return <span className={`tag tag-${category}`}>{categoryLabel(lang, category)}</span>;
 }
 
 /** Type d'opération : couleur + icône + libellé (jamais la couleur seule). */
 export function TxBadge({ type }: { type: TxType }) {
+  const { lang } = useSession();
   const icon = type === "BUY" ? "▲" : type === "SELL" ? "▼" : "•";
   const cls = type === "BUY" ? "buy" : type === "SELL" ? "sell" : "other";
   return (
     <span className={`tx-badge ${cls}`}>
-      <span aria-hidden="true">{icon}</span> {TX_LABEL[type]}
+      <span aria-hidden="true">{icon}</span> {txLabel(lang, type)}
     </span>
   );
 }
@@ -44,20 +48,93 @@ export function PersonLink({ slug, name }: { slug: string; name: string }) {
   );
 }
 
+function initials(name: string) {
+  return name
+    .replace(/[^\p{L}\s-]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase())
+    .join("");
+}
+
+// teinte stable par nom, pour des avatars à initiales variés mais sobres
+function hue(name: string) {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+
+/** Photo de profil, avec repli sur les initiales (personne morale, photo absente ou inaccessible). */
+export function Avatar({ url, name, size = "md" }: { url?: string | null; name: string; size?: "sm" | "md" | "lg" }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className={`avatar avatar-${size}`} aria-hidden="true" style={{ ["--h" as string]: hue(name) }}>
+      {url && !failed ? (
+        <img src={url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+      ) : (
+        initials(name)
+      )}
+    </span>
+  );
+}
+
+export function PersonCell({
+  slug,
+  name,
+  photo,
+  sub,
+}: {
+  slug: string;
+  name: string;
+  photo?: string | null;
+  sub?: ReactNode;
+}) {
+  return (
+    <div className="cell-identity">
+      <Avatar url={photo} name={name} size="sm" />
+      <div className="cell-person">
+        <PersonLink slug={slug} name={name} />
+        {sub && <span className="muted small">{sub}</span>}
+      </div>
+    </div>
+  );
+}
+
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>;
 }
 
 export function Loading() {
-  return <div className="loading" aria-busy="true">Chargement…</div>;
+  const { t } = useSession();
+  return (
+    <div className="loading" aria-busy="true">
+      <span className="spinner" aria-hidden="true" /> {t("common.loading")}
+    </div>
+  );
 }
 
-export function Card({ title, actions, children, className }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+export function Card({
+  title,
+  actions,
+  children,
+  className,
+  subtitle,
+}: {
+  title?: ReactNode;
+  subtitle?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
   return (
     <section className={`card ${className ?? ""}`}>
       {(title || actions) && (
         <header className="card-head">
-          {title && <h2>{title}</h2>}
+          <div>
+            {title && <h2>{title}</h2>}
+            {subtitle && <p className="card-sub">{subtitle}</p>}
+          </div>
           {actions && <div className="card-actions">{actions}</div>}
         </header>
       )}
@@ -93,4 +170,40 @@ export function Segmented<T extends string>({
       ))}
     </div>
   );
+}
+
+export function Pager({ page, total, size, onPage }: { page: number; total: number; size: number; onPage: (p: number) => void }) {
+  const { t } = useSession();
+  const pages = Math.ceil(total / size);
+  if (pages <= 1) return null;
+  return (
+    <div className="pager">
+      <button className="btn btn-ghost" disabled={page === 0} onClick={() => onPage(page - 1)}>
+        {t("common.prev")}
+      </button>
+      <span className="muted small">{t("common.page", { p: page + 1, n: pages })}</span>
+      <button className="btn btn-ghost" disabled={page + 1 >= pages} onClick={() => onPage(page + 1)}>
+        {t("common.next")}
+      </button>
+    </div>
+  );
+}
+
+/** Montant d'une opération : fourchette déclarée ou montant, converti dans la devise de l'utilisateur. */
+export function Amount({
+  t,
+}: {
+  t: { amount: number | null; amount_min: number | null; amount_max: number | null; currency: string };
+}) {
+  const { money } = useSession();
+  if (t.amount_min !== null && t.amount_max !== null && t.amount_min !== t.amount_max)
+    return (
+      <span title={`${t.amount_min} – ${t.amount_max} ${t.currency}`}>
+        {money(t.amount_min, { compact: true, from: t.currency })} – {money(t.amount_max, { compact: true, from: t.currency })}
+      </span>
+    );
+  if (t.amount_min !== null && t.amount_max === null && t.amount === t.amount_min)
+    return <span>≥ {money(t.amount_min, { compact: true, from: t.currency })}</span>;
+  if (t.amount !== null) return <span>{money(t.amount, { compact: true, from: t.currency })}</span>;
+  return <span className="muted">—</span>;
 }

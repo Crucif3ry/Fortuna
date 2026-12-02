@@ -1,36 +1,54 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api, ApiError, type PersonDetail, type Position, type SectorRow, type Snapshot, type Transaction, type UnlistedHolding } from "../api";
-import { PortfolioPie, SectorBars } from "../components/charts";
-import { Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Segmented, TxBadge } from "../components/ui";
-import { SOURCE_LABEL, fmtDate, fmtNative, fmtNumber, fmtPct, perfClass } from "../format";
+import {
+  api,
+  ApiError,
+  type Activity,
+  type PersonDetail,
+  type Position,
+  type SectorRow,
+  type Snapshot,
+  type Transaction,
+  type UnlistedHolding,
+} from "../api";
+import { ActivityChart, FlowBars, PortfolioPie, SectorBars } from "../components/charts";
+import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, TxBadge } from "../components/ui";
+import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
+import { orgLabel, roleLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
-import { amountLabel, Pager } from "./Home";
 
 type SortKey = "value_usd" | "perf_pct" | "weight_pct" | "name";
 type TxFilter = "ALL" | "BUY" | "SELL";
 
 export function PersonPage() {
   const { slug = "" } = useParams();
-  const { money, user, favorites, toggleFavorite, settings } = useSession();
+  const { money, user, favorites, toggleFavorite, settings, t, lang } = useSession();
   const [person, setPerson] = useState<PersonDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [positions, setPositions] = useState<Position[] | null>(null);
   const [sectors, setSectors] = useState<SectorRow[]>([]);
+  const [activity, setActivity] = useState<Activity | null>(null);
   const [unlisted, setUnlisted] = useState<UnlistedHolding[]>([]);
   const [txs, setTxs] = useState<{ total: number; items: Transaction[]; snapshots: Snapshot[] } | null>(null);
   const [txFilter, setTxFilter] = useState<TxFilter>("ALL");
   const [txPage, setTxPage] = useState(0);
   const [sortKey, setSortKey] = useState<SortKey>("value_usd");
+  const [showAll, setShowAll] = useState(false);
+  const POS_LIMIT = 25;
   const TX_PAGE = 25;
 
   useEffect(() => {
     setPerson(null);
     setError(null);
     setPositions(null);
-    api.person(slug).then(setPerson).catch((e) => setError(e instanceof ApiError && e.status === 404 ? "Personne introuvable." : "Erreur de chargement."));
+    setActivity(null);
+    api
+      .person(slug)
+      .then(setPerson)
+      .catch((e) => setError(e instanceof ApiError && e.status === 404 ? "notFound" : "error"));
     api.positions(slug).then(setPositions).catch(() => setPositions([]));
     api.sectors(slug).then(setSectors).catch(() => setSectors([]));
+    api.activity(slug).then(setActivity).catch(() => setActivity({ monthly: [], top: [], sectors: [], n_traded: 0 }));
     api.unlisted(slug).then(setUnlisted).catch(() => setUnlisted([]));
   }, [slug]);
 
@@ -47,118 +65,217 @@ export function PersonPage() {
     if (!positions) return [];
     let list = positions;
     if (settings.hide_small_positions) list = list.filter((p) => (p.weight_pct ?? 0) >= 0.5);
-    const dir = sortKey === "name" ? 1 : -1;
     return [...list].sort((a, b) => {
       if (sortKey === "name") return (a.ticker ?? a.name).localeCompare(b.ticker ?? b.name);
-      return dir * (((a[sortKey] as number | null) ?? -Infinity) - ((b[sortKey] as number | null) ?? -Infinity));
+      return ((b[sortKey] as number | null) ?? -Infinity) - ((a[sortKey] as number | null) ?? -Infinity);
     });
   }, [positions, sortKey, settings.hide_small_positions]);
 
-  if (error) return <Empty>{error}</Empty>;
+  if (error) return <Empty>{t(error === "notFound" ? "person.notFound" : "common.error")}</Empty>;
   if (!person) return <Loading />;
 
   const isFav = favorites.has(person.slug);
+  const isActivity = person.profile_kind === "activity";
+  const hasFlows = person.n_buys + person.n_sells > 0;
   const best = positions?.filter((p) => p.perf_pct !== null).sort((a, b) => (b.perf_pct ?? 0) - (a.perf_pct ?? 0))[0];
+  const traded = activity?.n_traded ?? 0;
+
+  const flowKpis = (
+    <>
+      <Kpi
+        label={t("kpi.buys")}
+        value={<span className="pos">▲ {fmtNumber(lang, person.n_buys)}</span>}
+        sub={t("kpi.volume", { v: money(person.buy_volume_usd, true) })}
+      />
+      <Kpi
+        label={t("kpi.sells")}
+        value={<span className="neg">▼ {fmtNumber(lang, person.n_sells)}</span>}
+        sub={t("kpi.volume", { v: money(person.sell_volume_usd, true) })}
+      />
+      <Kpi
+        label={t("kpi.netFlow")}
+        value={money(person.buy_volume_usd - person.sell_volume_usd, true)}
+        tone={perfClass(person.buy_volume_usd - person.sell_volume_usd)}
+        sub={t("kpi.netFlowSub")}
+      />
+    </>
+  );
 
   return (
     <div className="stack">
       <header className="profile-head">
-        <Avatar url={person.photo_url} name={person.full_name} />
+        <Avatar url={person.photo_url} name={person.full_name} size="lg" />
         <div className="profile-id">
           <h1>{person.full_name}</h1>
           <div className="profile-meta">
             <CountryTag country={person.country} />
             <CategoryTag category={person.category} />
-            {person.role && <span>{person.role}</span>}
-            {person.organization && <span className="muted">· {person.organization}</span>}
+            {person.is_entity && <span className="tag">{t("person.entity")}</span>}
+            {person.role && <span>{roleLabel(lang, person.role)}</span>}
+            {person.organization && <span className="muted">· {orgLabel(lang, person.organization)}</span>}
             {person.party && <span className="muted">· {person.party}</span>}
           </div>
         </div>
         <div className="profile-actions">
           {user ? (
             <button className={`btn ${isFav ? "btn-ghost" : "btn-primary"}`} onClick={() => toggleFavorite(person.slug)}>
-              {isFav ? "★ Suivi" : "☆ Suivre"}
+              {isFav ? t("person.following") : t("person.follow")}
             </button>
           ) : (
             <Link to="/connexion" className="btn btn-ghost">
-              Se connecter pour suivre
+              {t("person.loginToFollow")}
             </Link>
           )}
         </div>
       </header>
 
-      <div className="kpis">
-        <Kpi label="Valorisation totale" value={money(person.total_value_usd, true)} sub={`${person.n_positions} ligne(s) cotée(s)`} />
-        <Kpi
-          label="Performance totale"
-          value={fmtPct(person.perf_pct)}
-          tone={perfClass(person.perf_pct)}
-          sub={person.total_cost_usd ? `Coût estimé ${money(person.total_cost_usd, true)}` : "Coût inconnu"}
-        />
-        <Kpi
-          label="Plus-value latente"
-          value={money(person.unrealized_usd, true)}
-          tone={perfClass(person.unrealized_usd)}
-          sub={`Réalisée : ${money(person.realized_usd, true)}`}
-        />
-        <Kpi
-          label="Meilleure ligne"
-          value={best ? best.ticker ?? best.name : "—"}
-          sub={best ? <span className={perfClass(best.perf_pct)}>{fmtPct(best.perf_pct)}</span> : "—"}
-        />
-        <Kpi label="Transactions déclarées" value={fmtNumber(person.n_transactions)} sub={`Dernière activité ${fmtDate(person.last_activity)}`} />
-      </div>
-
-      <div className="grid-2">
-        <Card title="Portefeuille">
-          {!positions ? <Loading /> : positions.length === 0 ? <Empty>Aucune position cotée valorisable.</Empty> : <PortfolioPie positions={positions} />}
-        </Card>
-        <Card title="Secteurs">
-          {sectors.length === 0 ? <Empty>Pas de répartition sectorielle disponible.</Empty> : <SectorBars sectors={sectors} />}
-          {person.top_sector && (
-            <p className="muted small">
-              Secteur dominant : <b>{person.top_sector}</b>
-            </p>
-          )}
-        </Card>
-      </div>
-
-      <Card
-        title="Positions et performance par action"
-        actions={
-          <Segmented<SortKey>
-            label="Trier les positions"
-            value={sortKey}
-            onChange={setSortKey}
-            options={[
-              { value: "value_usd", label: "Valeur" },
-              { value: "perf_pct", label: "Perf." },
-              { value: "name", label: "A→Z" },
-            ]}
+      {isActivity ? (
+        <div className="kpis">
+          {flowKpis}
+          <Kpi label={t("kpi.tradedStocks")} value={fmtNumber(lang, traded)} sub={t("kpi.since", { d: fmtDate(lang, person.first_activity) })} />
+          <Kpi label={t("kpi.declaredTx")} value={fmtNumber(lang, person.n_transactions)} sub={t("kpi.lastActivity", { d: fmtDate(lang, person.last_activity) })} />
+        </div>
+      ) : (
+        <div className="kpis">
+          <Kpi
+            label={t("kpi.totalValue")}
+            value={
+              <>
+                {person.has_floor_values && <span className="muted">≥ </span>}
+                {money(person.total_value_usd, true)}
+              </>
+            }
+            sub={person.has_floor_values ? t("kpi.floor") : t("kpi.listedLines", { n: person.n_positions })}
           />
-        }
-      >
-        {!positions ? (
-          <Loading />
-        ) : shown.length === 0 ? (
-          <Empty>Aucune position.</Empty>
-        ) : (
+          <Kpi
+            label={t("kpi.totalPerf")}
+            value={fmtPct(lang, person.perf_pct)}
+            tone={perfClass(person.perf_pct)}
+            sub={person.total_cost_usd ? t("kpi.estCost", { v: money(person.total_cost_usd, true) }) : t("kpi.unknownCost")}
+          />
+          <Kpi
+            label={t("kpi.unrealized")}
+            value={money(person.unrealized_usd, true)}
+            tone={perfClass(person.unrealized_usd)}
+            sub={t("kpi.realized", { v: money(person.realized_usd, true) })}
+          />
+          <Kpi
+            label={t("kpi.bestLine")}
+            value={best ? best.ticker ?? best.name : "—"}
+            sub={best ? <span className={perfClass(best.perf_pct)}>{fmtPct(lang, best.perf_pct)}</span> : "—"}
+          />
+          <Kpi label={t("kpi.declaredTx")} value={fmtNumber(lang, person.n_transactions)} sub={t("kpi.lastActivity", { d: fmtDate(lang, person.last_activity) })} />
+        </div>
+      )}
+
+      {hasFlows && activity && (activity.monthly.length > 0 || activity.top.length > 0) && (
+        <>
+          <Card title={t("person.activity")} subtitle={isActivity ? t("person.activityHelp") : undefined}>
+            {!isActivity && <div className="kpis kpis-inline">{flowKpis}</div>}
+            <h3 className="subhead">{t("person.monthly")}</h3>
+            <ActivityChart monthly={activity.monthly} />
+          </Card>
+          <div className="grid-2-1">
+            <Card title={t("person.topTraded")}>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>{t("col.stock")}</th>
+                      <th className="num">{t("col.buys")}</th>
+                      <th className="num">{t("col.sells")}</th>
+                      <th className="num hide-sm">{t("col.net")}</th>
+                      <th className="num hide-sm">{t("col.last")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activity.top.map((r, i) => (
+                      <tr key={i}>
+                        <td>
+                          <div className="cell-person">
+                            {r.market_symbol ? (
+                              <Link to={`/action/${encodeURIComponent(r.market_symbol)}`} className="ticker">
+                                {r.ticker}
+                              </Link>
+                            ) : null}
+                            <span className="muted small ellipsis" title={r.name}>
+                              {r.name}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="num">
+                          <span className="pos">▲ {r.n_buys}</span>
+                          <div className="muted small">{money(r.buy_usd, true)}</div>
+                        </td>
+                        <td className="num">
+                          <span className="neg">▼ {r.n_sells}</span>
+                          <div className="muted small">{money(r.sell_usd, true)}</div>
+                        </td>
+                        <td className={`num hide-sm ${perfClass(r.buy_usd - r.sell_usd)}`}>{money(r.buy_usd - r.sell_usd, true)}</td>
+                        <td className="num hide-sm muted">{fmtDate(lang, r.last_date)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+            <Card title={t("person.sectorFlows")}>
+              {activity.sectors.length === 0 ? (
+                <Empty>{t("person.noSectors")}</Empty>
+              ) : (
+                <FlowBars
+                  rows={activity.sectors.slice(0, 10).map((s) => ({ label: sectorLabel(lang, s.sector), buy: s.buy_usd, sell: s.sell_usd }))}
+                />
+              )}
+            </Card>
+          </div>
+        </>
+      )}
+
+      {(!isActivity || (positions && positions.length > 0)) && (
+        <div className="grid-2">
+          <Card title={isActivity ? t("person.portfolioRebuilt") : t("person.portfolio")}>
+            {!positions ? <Loading /> : positions.length === 0 ? <Empty>{t("person.noPositions")}</Empty> : <PortfolioPie positions={positions} />}
+          </Card>
+          <Card title={t("person.sectors")}>
+            {sectors.length === 0 ? <Empty>{t("person.noSectors")}</Empty> : <SectorBars sectors={sectors} />}
+            {person.top_sector && <p className="muted small">{t("person.topSector", { s: sectorLabel(lang, person.top_sector) })}</p>}
+          </Card>
+        </div>
+      )}
+
+      {positions && positions.length > 0 && (
+        <Card
+          title={t("person.positions")}
+          actions={
+            <Segmented<SortKey>
+              label={t("person.positions")}
+              value={sortKey}
+              onChange={setSortKey}
+              options={[
+                { value: "value_usd", label: t("pos.byValue") },
+                { value: "perf_pct", label: t("pos.byPerf") },
+                { value: "name", label: t("pos.az") },
+              ]}
+            />
+          }
+        >
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Action</th>
-                  <th className="hide-sm">Secteur</th>
-                  <th className="num">Quantité</th>
-                  <th className="num hide-sm">PRU estimé</th>
-                  <th className="num hide-sm">Cours</th>
-                  <th className="num">Valeur</th>
-                  <th className="num">Poids</th>
-                  <th className="num">Perf.</th>
+                  <th>{t("col.stock")}</th>
+                  <th className="hide-sm">{t("col.sector")}</th>
+                  <th className="num">{t("col.shares")}</th>
+                  <th className="num hide-sm">{t("col.avgCost")}</th>
+                  <th className="num hide-sm">{t("col.price")}</th>
+                  <th className="num">{t("col.valueShort")}</th>
+                  <th className="num">{t("col.weight")}</th>
+                  <th className="num">{t("col.perf")}</th>
                 </tr>
               </thead>
               <tbody>
-                {shown.map((p) => (
+                {(showAll ? shown : shown.slice(0, POS_LIMIT)).map((p) => (
                   <tr key={p.security_id}>
                     <td>
                       <div className="cell-person">
@@ -172,37 +289,42 @@ export function PersonPage() {
                         <span className="muted small ellipsis">{p.name}</span>
                       </div>
                     </td>
-                    <td className="hide-sm muted">{p.sector}</td>
-                    <td className="num">{fmtNumber(p.shares)}</td>
+                    <td className="hide-sm muted">{sectorLabel(lang, p.sector)}</td>
+                    <td className="num">{fmtNumber(lang, p.shares)}</td>
                     <td className="num hide-sm">{money(p.avg_cost_usd)}</td>
                     <td className="num hide-sm">{money(p.price_usd)}</td>
-                    <td className="num">{money(p.value_usd, true)}</td>
+                    <td className="num">
+                      {p.is_floor && <span className="muted">≥ </span>}
+                      {money(p.value_usd, true)}
+                    </td>
                     <td className="num">{p.weight_pct !== null ? `${p.weight_pct.toFixed(1)} %` : "—"}</td>
-                    <td className={`num ${perfClass(p.perf_pct)}`}>{fmtPct(p.perf_pct)}</td>
+                    <td className={`num ${perfClass(p.perf_pct)}`}>{fmtPct(lang, p.perf_pct)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        )}
-        <p className="muted small note">
-          PRU et performance sont des estimations : pour le STOCK Act seule une fourchette de montant est déclarée (quantité =
-          milieu de fourchette ÷ cours du jour) ; pour le 13F le coût est reconstitué trimestre par trimestre ; pour la HATVP la
-          performance court depuis la date de déclaration.
-        </p>
-      </Card>
+          {shown.length > POS_LIMIT && (
+            <button type="button" className="btn btn-ghost show-all" onClick={() => setShowAll(!showAll)}>
+              {showAll ? t("person.showLess") : t("person.showAll", { n: shown.length })}
+            </button>
+          )}
+          <p className="muted small note">{t("person.estimates")}</p>
+          {person.has_floor_values && <p className="muted small note">{t("person.floorNote")}</p>}
+        </Card>
+      )}
 
       <Card
-        title="Historique des achats et ventes"
+        title={t("person.history")}
         actions={
           <Segmented<TxFilter>
-            label="Filtrer les transactions"
+            label={t("person.history")}
             value={txFilter}
             onChange={setTxFilter}
             options={[
-              { value: "ALL", label: "Toutes" },
-              { value: "BUY", label: "Achats" },
-              { value: "SELL", label: "Ventes" },
+              { value: "ALL", label: t("tx.all") },
+              { value: "BUY", label: t("tx.buys") },
+              { value: "SELL", label: t("tx.sells") },
             ]}
           />
         }
@@ -210,52 +332,54 @@ export function PersonPage() {
         {!txs ? (
           <Loading />
         ) : txs.items.length === 0 ? (
-          <Empty>{txFilter === "ALL" ? "Aucune transaction déclarée." : "Aucune transaction déclarée de ce type."}</Empty>
+          <Empty>{txFilter === "ALL" ? t("person.noTx") : t("person.noTxType")}</Empty>
         ) : (
           <>
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Date</th>
-                    <th>Opération</th>
-                    <th>Actif</th>
-                    <th className="num">Montant</th>
-                    <th className="num hide-sm">Quantité</th>
-                    <th className="hide-sm">Source</th>
+                    <th>{t("col.date")}</th>
+                    <th>{t("col.operation")}</th>
+                    <th>{t("col.asset")}</th>
+                    <th className="num">{t("col.amount")}</th>
+                    <th className="num hide-sm">{t("col.shares")}</th>
+                    <th className="hide-sm">{t("col.source")}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {txs.items.map((t) => (
-                    <tr key={t.id}>
-                      <td className="nowrap">{fmtDate(t.tx_date)}</td>
+                  {txs.items.map((x) => (
+                    <tr key={x.id}>
+                      <td className="nowrap">{fmtDate(lang, x.tx_date)}</td>
                       <td>
-                        <TxBadge type={t.tx_type} />
+                        <TxBadge type={x.tx_type} />
                       </td>
                       <td>
                         <div className="cell-person">
-                          {t.market_symbol ? (
-                            <Link to={`/action/${encodeURIComponent(t.market_symbol)}`} className="ticker">
-                              {t.ticker}
+                          {x.market_symbol ? (
+                            <Link to={`/action/${encodeURIComponent(x.market_symbol)}`} className="ticker">
+                              {x.ticker}
                             </Link>
                           ) : null}
-                          <span className="muted small ellipsis" title={t.asset_description}>
-                            {t.security_name ?? t.asset_description}
+                          <span className="muted small ellipsis" title={x.asset_description}>
+                            {x.security_name ?? x.asset_description}
                           </span>
                         </div>
                       </td>
-                      <td className="num nowrap">{amountLabel(t, money)}</td>
+                      <td className="num nowrap">
+                        <Amount t={x} />
+                      </td>
                       <td className="num hide-sm">
-                        {t.shares ? fmtNumber(t.shares) : "—"}
-                        {t.price ? <span className="muted small"> @ {fmtNative(t.price, t.currency)}</span> : null}
+                        {x.shares ? fmtNumber(lang, x.shares) : "—"}
+                        {x.price ? <span className="muted small"> @ {money(x.price, { from: x.currency })}</span> : null}
                       </td>
                       <td className="hide-sm">
-                        {t.source_url ? (
-                          <a href={t.source_url} target="_blank" rel="noreferrer noopener" className="muted small">
-                            {SOURCE_LABEL[t.source] ?? t.source} ↗
+                        {x.source_url ? (
+                          <a href={x.source_url} target="_blank" rel="noreferrer noopener" className="muted small">
+                            {SOURCE_LABEL[x.source] ?? x.source} ↗
                           </a>
                         ) : (
-                          <span className="muted small">{SOURCE_LABEL[t.source] ?? t.source}</span>
+                          <span className="muted small">{SOURCE_LABEL[x.source] ?? x.source}</span>
                         )}
                       </td>
                     </tr>
@@ -268,22 +392,22 @@ export function PersonPage() {
         )}
         {txs && txs.snapshots.length > 0 && (
           <>
-            <h3 className="subhead">Déclarations de portefeuille (photos)</h3>
+            <h3 className="subhead">{t("person.snapshots")}</h3>
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Date de la photo</th>
-                    <th>Source</th>
-                    <th className="num">Lignes</th>
-                    <th className="num">Valeur déclarée</th>
-                    <th className="hide-sm">Déposée le</th>
+                    <th>{t("col.snapshotDate")}</th>
+                    <th>{t("col.source")}</th>
+                    <th className="num">{t("col.lines")}</th>
+                    <th className="num">{t("col.declaredValue")}</th>
+                    <th className="hide-sm">{t("col.filedOn")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {txs.snapshots.map((s) => (
                     <tr key={`${s.source}-${s.source_ref}`}>
-                      <td>{fmtDate(s.as_of_date)}</td>
+                      <td>{fmtDate(lang, s.as_of_date)}</td>
                       <td>
                         {s.source_url ? (
                           <a href={s.source_url} target="_blank" rel="noreferrer noopener">
@@ -294,8 +418,8 @@ export function PersonPage() {
                         )}
                       </td>
                       <td className="num">{s.lines}</td>
-                      <td className="num">{fmtNative(s.value, s.currency, true)}</td>
-                      <td className="hide-sm muted">{fmtDate(s.filed_date)}</td>
+                      <td className="num">{s.value !== null ? money(s.value, { compact: true, from: s.currency }) : "—"}</td>
+                      <td className="hide-sm muted">{fmtDate(lang, s.filed_date)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -306,24 +430,33 @@ export function PersonPage() {
       </Card>
 
       {unlisted.length > 0 && (
-        <Card title="Participations non cotées ou non identifiées">
+        <Card title={t("person.unlisted")}>
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Société</th>
-                  <th className="num">Parts</th>
-                  <th className="num">Valeur déclarée</th>
-                  <th className="hide-sm">Date</th>
+                  <th>{t("col.company")}</th>
+                  <th className="num">{t("col.parts")}</th>
+                  <th className="num">{t("col.declaredValue")}</th>
+                  <th className="hide-sm">{t("col.date")}</th>
                 </tr>
               </thead>
               <tbody>
                 {unlisted.map((u, i) => (
                   <tr key={i}>
                     <td>{u.asset_description}</td>
-                    <td className="num">{fmtNumber(u.shares)}</td>
-                    <td className="num">{fmtNative(u.value, u.currency)}</td>
-                    <td className="hide-sm muted">{fmtDate(u.as_of_date)}</td>
+                    <td className="num">{fmtNumber(lang, u.shares)}</td>
+                    <td className="num">
+                      {u.value !== null ? (
+                        <>
+                          {u.source === "uk_parliament" && <span className="muted">≥ </span>}
+                          {money(u.value, { from: u.currency })}
+                        </>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="hide-sm muted">{fmtDate(lang, u.as_of_date)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -332,14 +465,14 @@ export function PersonPage() {
         </Card>
       )}
 
-      <Card title="Sources officielles">
+      <Card title={t("person.sources")}>
         <ul className="sources">
           {person.sources.map((s) => (
             <li key={s.source}>
-              <b>{s.label}</b> — {s.n} ligne(s), dernière le {fmtDate(s.last)}{" "}
+              <b>{s.label}</b> — {t("person.sourceLine", { n: s.n, d: fmtDate(lang, s.last) })}{" "}
               {s.url && (
                 <a href={s.url} target="_blank" rel="noreferrer noopener">
-                  site officiel ↗
+                  {t("person.officialSite")}
                 </a>
               )}
             </li>
@@ -348,22 +481,4 @@ export function PersonPage() {
       </Card>
     </div>
   );
-}
-
-function Avatar({ url, name }: { url: string | null; name: string }) {
-  const [failed, setFailed] = useState(false);
-  return (
-    <div className="avatar" aria-hidden="true">
-      {url && !failed ? <img src={url} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : initials(name)}
-    </div>
-  );
-}
-
-function initials(name: string) {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase())
-    .join("");
 }

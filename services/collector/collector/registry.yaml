@@ -108,6 +108,7 @@
   sources: { sec_13f: { edgar_name: "Brookfield Corp" } }
 
 - name: CPP Investments
+  entity: true
   country: CA
   category: investor
   role: Fonds de pension public
@@ -130,6 +131,7 @@
   sources: { sec_13f: { edgar_name: "Carmignac Gestion" } }
 
 - name: Comgest
+  entity: true
   country: FR
   category: investor
   role: Société de gestion
@@ -138,6 +140,7 @@
 
 # ---------------------------------------------------------------- Italie
 - name: Eurizon Capital
+  entity: true
   country: IT
   category: investor
   role: Société de gestion (groupe Intesa Sanpaolo)
@@ -145,6 +148,7 @@
   sources: { sec_13f: { edgar_name: "Eurizon Capital" } }
 
 - name: Generali Investments
+  entity: true
   country: IT
   category: investor
   role: Société de gestion (groupe Generali)

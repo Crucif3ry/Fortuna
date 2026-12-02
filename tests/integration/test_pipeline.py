@@ -143,6 +143,7 @@ def pipeline(tmp_path_factory, monkeypatch_module):
               (Sec13FConnector, SecForm4Connector, UsHouseConnector, UsSenateConnector, FrHatvpConnector)}
     # 2e passage : idempotent (documents déjà ingérés)
     again = {c.name: c(http).execute() for c in (Sec13FConnector, UsHouseConnector, UsSenateConnector)}
+    jobs.refresh_fx(http)
     jobs.enrich(http)
     jobs.refresh_prices(http)
     jobs.compute_all()
@@ -208,6 +209,20 @@ def test_13f_profile(api):
     assert [s["as_of_date"] for s in snaps] == ["2024-06-30", "2024-03-31"]
 
 
+def test_activity_profile(api):
+    """Profil sans patrimoine connu : flux d'achats/ventes lisibles (compteurs, volumes, mensuel, titres)."""
+    p = api.get("/persons/jane-example").json()
+    assert p["profile_kind"] == "activity"
+    assert (p["n_buys"], p["n_sells"]) == (3, 2)  # l'option TSLA est un achat, l'obligation aussi
+    assert p["buy_volume_usd"] > 0 and p["sell_volume_usd"] > 0
+    act = api.get("/persons/jane-example/activity").json()
+    assert sum(m["n_buys"] for m in act["monthly"]) == 3 and sum(m["n_sells"] for m in act["monthly"]) == 2
+    top = {r["ticker"]: r for r in act["top"]}
+    assert top["GOOGL"]["n_buys"] == 1 and top["GOOGL"]["buy_usd"] == pytest.approx(3000000.5)
+    assert api.get("/persons/test-investor").json()["profile_kind"] == "portfolio"
+    assert api.get("/persons", params={"sort": "volume"}).json()["items"][0]["buy_volume_usd"] > 0
+
+
 def test_stock_act_profile(api):
     tx = api.get("/persons/jane-example/transactions").json()
     assert tx["total"] == 5
@@ -263,10 +278,12 @@ def test_auth_flow(pipeline):
     assert c.get("/me", headers={"Authorization": "Bearer nope"}).status_code == 401
     assert c.get("/me", headers=h).json()["user"]["email"] == "alice@example.org"
 
-    s = {"currency": "EUR", "theme": "dark", "default_country": "FR", "hide_small_positions": True, "email_alerts": True}
+    s = {"currency": "GBP", "theme": "dark", "default_country": "DE", "hide_small_positions": True, "email_alerts": True,
+         "language": "en"}
     assert c.put("/settings", json=s, headers=h).json() == s
     assert c.get("/settings", headers=h).json() == s
     assert c.put("/settings", json={**s, "currency": "JPY"}, headers=h).status_code == 422
+    assert c.put("/settings", json={**s, "language": "de"}, headers=h).status_code == 422
 
     assert c.put("/favorites/test-investor", headers=h).status_code == 204
     assert c.put("/favorites/test-investor", headers=h).status_code == 204  # idempotent

@@ -2,40 +2,43 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, ApiError, type SecurityDetail } from "../api";
 import { PriceLine } from "../components/charts";
-import { Card, CountryTag, Empty, Kpi, Loading, PersonLink, TxBadge } from "../components/ui";
-import { SOURCE_LABEL, fmtDate, fmtNative, fmtNumber, fmtPct, perfClass } from "../format";
+import { Amount, Card, CountryTag, Empty, Kpi, Loading, PersonCell, TxBadge } from "../components/ui";
+import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
+import { roleLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
-import { amountLabel } from "./Home";
 
 export function StockPage() {
   const { symbol = "" } = useParams();
-  const { money } = useSession();
+  const { money, t, lang } = useSession();
   const [s, setS] = useState<SecurityDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setS(null);
     setError(null);
-    api.security(symbol).then(setS).catch((e) => setError(e instanceof ApiError && e.status === 404 ? "Action introuvable." : "Erreur de chargement."));
+    api
+      .security(symbol)
+      .then(setS)
+      .catch((e) => setError(e instanceof ApiError && e.status === 404 ? "notFound" : "error"));
   }, [symbol]);
 
-  if (error) return <Empty>{error}</Empty>;
+  if (error) return <Empty>{t(error === "notFound" ? "stock.notFound" : "common.error")}</Empty>;
   if (!s) return <Loading />;
   const totalHeld = s.holders.reduce((a, h) => a + h.value_usd, 0);
-  const buys = s.transactions.filter((t) => t.tx_type === "BUY").length;
-  const sells = s.transactions.filter((t) => t.tx_type === "SELL").length;
+  const buys = s.transactions.filter((x) => x.tx_type === "BUY").length;
+  const sells = s.transactions.filter((x) => x.tx_type === "SELL").length;
 
   return (
     <div className="stack">
       <header className="profile-head">
-        <div className="avatar ticker-avatar" aria-hidden="true">
+        <span className="avatar avatar-lg ticker-avatar" aria-hidden="true">
           {(s.ticker ?? "?").slice(0, 4)}
-        </div>
+        </span>
         <div className="profile-id">
           <h1>{s.name}</h1>
           <div className="profile-meta">
             <span className="ticker">{s.market_symbol}</span>
-            {s.sector && <span>{s.sector}</span>}
+            {s.sector && <span>{sectorLabel(lang, s.sector)}</span>}
             {s.industry && <span className="muted">· {s.industry}</span>}
             {s.isin && <span className="muted">· ISIN {s.isin}</span>}
             {s.cusip && <span className="muted">· CUSIP {s.cusip}</span>}
@@ -44,48 +47,56 @@ export function StockPage() {
       </header>
 
       <div className="kpis">
-        <Kpi label="Dernier cours" value={s.last_price ? fmtNative(s.last_price.close, s.currency) : "—"} sub={s.last_price ? fmtDate(s.last_price.date) : "Cours indisponible"} />
-        <Kpi label="Détenteurs suivis" value={fmtNumber(s.holders.length)} sub={`${money(totalHeld, true)} au total`} />
-        <Kpi label="Achats déclarés" value={fmtNumber(buys)} sub="100 dernières opérations" />
-        <Kpi label="Ventes déclarées" value={fmtNumber(sells)} sub="100 dernières opérations" />
+        <Kpi
+          label={t("stock.lastPrice")}
+          value={s.last_price ? money(s.last_price.close, { from: s.currency }) : "—"}
+          sub={s.last_price ? fmtDate(lang, s.last_price.date) : t("stock.noPrice")}
+        />
+        <Kpi label={t("stock.holders")} value={fmtNumber(lang, s.holders.length)} sub={t("stock.total", { v: money(totalHeld, true) })} />
+        <Kpi label={t("stock.buys")} value={<span className="pos">▲ {fmtNumber(lang, buys)}</span>} sub={t("stock.last100")} />
+        <Kpi label={t("stock.sells")} value={<span className="neg">▼ {fmtNumber(lang, sells)}</span>} sub={t("stock.last100")} />
       </div>
 
       {s.prices.length > 1 && (
-        <Card title="Cours sur 2 ans">
+        <Card title={t("stock.prices2y")}>
           <PriceLine prices={s.prices} currency={s.currency} />
         </Card>
       )}
 
-      <Card title={`Qui détient ${s.ticker ?? s.name} ?`}>
+      <Card title={t("stock.whoHolds", { t: s.ticker ?? s.name })}>
         {s.holders.length === 0 ? (
-          <Empty>Aucune personne suivie ne détient ce titre actuellement.</Empty>
+          <Empty>{t("stock.noHolders")}</Empty>
         ) : (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Personne</th>
-                  <th className="num">Quantité</th>
-                  <th className="num">Valeur</th>
-                  <th className="num hide-sm">Poids dans son portefeuille</th>
-                  <th className="num">Perf.</th>
+                  <th>{t("col.person")}</th>
+                  <th className="num">{t("col.shares")}</th>
+                  <th className="num">{t("col.valueShort")}</th>
+                  <th className="num hide-sm">{t("col.portfolioWeight")}</th>
+                  <th className="num">{t("col.perf")}</th>
                 </tr>
               </thead>
               <tbody>
                 {s.holders.map((h) => (
                   <tr key={h.slug}>
                     <td>
-                      <div className="cell-person">
-                        <PersonLink slug={h.slug} name={h.full_name} />
-                        <span className="muted small">
-                          <CountryTag country={h.country} /> {h.role}
-                        </span>
-                      </div>
+                      <PersonCell
+                        slug={h.slug}
+                        name={h.full_name}
+                        photo={h.photo_url}
+                        sub={
+                          <>
+                            <CountryTag country={h.country} /> {roleLabel(lang, h.role)}
+                          </>
+                        }
+                      />
                     </td>
-                    <td className="num">{fmtNumber(h.shares)}</td>
+                    <td className="num">{fmtNumber(lang, h.shares)}</td>
                     <td className="num">{money(h.value_usd, true)}</td>
                     <td className="num hide-sm">{h.weight_pct !== null ? `${h.weight_pct.toFixed(1)} %` : "—"}</td>
-                    <td className={`num ${perfClass(h.perf_pct)}`}>{fmtPct(h.perf_pct)}</td>
+                    <td className={`num ${perfClass(h.perf_pct)}`}>{fmtPct(lang, h.perf_pct)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -94,33 +105,35 @@ export function StockPage() {
         )}
       </Card>
 
-      <Card title="Transactions déclarées sur ce titre">
+      <Card title={t("stock.txs")}>
         {s.transactions.length === 0 ? (
-          <Empty>Aucune transaction.</Empty>
+          <Empty>{t("stock.noTx")}</Empty>
         ) : (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Date</th>
-                  <th>Personne</th>
-                  <th>Opération</th>
-                  <th className="num">Montant</th>
-                  <th className="hide-sm">Source</th>
+                  <th>{t("col.date")}</th>
+                  <th>{t("col.person")}</th>
+                  <th>{t("col.operation")}</th>
+                  <th className="num">{t("col.amount")}</th>
+                  <th className="hide-sm">{t("col.source")}</th>
                 </tr>
               </thead>
               <tbody>
-                {s.transactions.map((t, i) => (
+                {s.transactions.map((x, i) => (
                   <tr key={i}>
-                    <td className="nowrap">{fmtDate(t.tx_date)}</td>
+                    <td className="nowrap">{fmtDate(lang, x.tx_date)}</td>
                     <td>
-                      <PersonLink slug={t.slug} name={t.full_name} />
+                      <PersonCell slug={x.slug} name={x.full_name} photo={x.photo_url} />
                     </td>
                     <td>
-                      <TxBadge type={t.tx_type} />
+                      <TxBadge type={x.tx_type} />
                     </td>
-                    <td className="num nowrap">{amountLabel(t, money)}</td>
-                    <td className="hide-sm muted small">{SOURCE_LABEL[t.source] ?? t.source}</td>
+                    <td className="num nowrap">
+                      <Amount t={x} />
+                    </td>
+                    <td className="hide-sm muted small">{SOURCE_LABEL[x.source] ?? x.source}</td>
                   </tr>
                 ))}
               </tbody>

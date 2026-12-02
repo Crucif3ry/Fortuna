@@ -12,7 +12,7 @@ from fortuna_common.logs import setup_logging
 setup_logging()
 app = FastAPI(title="Fortuna API", version="1.0", root_path="/api", docs_url="/docs", openapi_url="/openapi.json")
 
-Country = Literal["US", "CA", "FR", "IT"]
+Country = Literal["US", "CA", "FR", "IT", "GB", "DE", "ES"]
 Category = Literal["politician", "investor", "executive"]
 
 SOURCES = {
@@ -22,7 +22,19 @@ SOURCES = {
     "sec_form4": {"label": "SEC Form 4", "url": "https://www.sec.gov/edgar"},
     "fr_hatvp": {"label": "HATVP — déclarations d'intérêts", "url": "https://www.hatvp.fr/open-data/"},
     "fr_amf": {"label": "AMF — déclarations des dirigeants", "url": "https://bdif.amf-france.org/"},
+    "us_oge": {"label": "OGE — Periodic Transaction Reports (278-T)",
+               "url": "https://extapps2.oge.gov/Web/OGE.nsf/Officials%20Individual%20Disclosures%20Search%20Collection?OpenForm"},
+    "uk_parliament": {"label": "UK Parliament — Register of Members' Financial Interests",
+                      "url": "https://interests-api.parliament.uk/"},
+    "de_bafin": {"label": "BaFin — Directors' Dealings", "url": "https://portal.mvp.bafin.de/database/DealingsInfo/"},
+    "es_cnmv": {"label": "CNMV — Notificaciones de directivos",
+                "url": "https://www.cnmv.es/portal/Consultas/Directivos-Consulta.aspx"},
 }
+
+# montant d'une opération en USD (fourchette -> milieu, devise -> taux du jour ou dernier connu)
+TX_USD = """(COALESCE(t.amount, t.shares * t.price) * CASE WHEN t.currency = 'USD' THEN 1 ELSE
+    (SELECT f.rate_usd FROM fx_rates f WHERE f.currency = t.currency AND f.date <= t.tx_date
+     ORDER BY f.date DESC LIMIT 1) END)"""
 
 
 def db():
@@ -35,7 +47,11 @@ PERSON_COLS = """p.id, p.slug, p.full_name, p.category, p.country, p.role, p.org
     COALESCE(s.unrealized_usd, 0)::float AS unrealized_usd, COALESCE(s.realized_usd, 0)::float AS realized_usd,
     s.perf_pct::float AS perf_pct, COALESCE(s.n_positions, 0) AS n_positions,
     COALESCE(s.n_transactions, 0) AS n_transactions, s.last_activity, s.top_sector,
-    COALESCE(s.unlisted_value_usd, 0)::float AS unlisted_value_usd"""
+    COALESCE(s.unlisted_value_usd, 0)::float AS unlisted_value_usd, p.is_entity, p.photo_source,
+    COALESCE(s.n_buys, 0) AS n_buys, COALESCE(s.n_sells, 0) AS n_sells,
+    COALESCE(s.buy_volume_usd, 0)::float AS buy_volume_usd, COALESCE(s.sell_volume_usd, 0)::float AS sell_volume_usd,
+    s.first_activity, COALESCE(s.n_declared_holdings, 0) AS n_declared_holdings,
+    COALESCE(s.profile_kind, 'empty') AS profile_kind, COALESCE(s.has_floor_values, FALSE) AS has_floor_values"""
 
 NAME_MATCH = """(f_unaccent(lower(p.full_name)) LIKE '%' || f_unaccent(lower(:q)) || '%'
                  OR f_unaccent(lower(p.full_name)) % f_unaccent(lower(:q))
@@ -79,7 +95,7 @@ def list_persons(
     q: str | None = Query(None, max_length=100),
     country: Country | None = None,
     category: Category | None = None,
-    sort: Literal["value", "perf", "activity", "name"] = "value",
+    sort: Literal["value", "perf", "activity", "name", "volume"] = "value",
     limit: int = Query(30, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ):
@@ -98,6 +114,7 @@ def list_persons(
         "perf": "s.perf_pct DESC NULLS LAST, p.full_name",
         "activity": "s.last_activity DESC NULLS LAST, p.full_name",
         "name": "p.full_name",
+        "volume": "COALESCE(s.buy_volume_usd, 0) + COALESCE(s.sell_volume_usd, 0) DESC, p.full_name",
     }[sort]
     if q:
         order = f"similarity(f_unaccent(lower(p.full_name)), f_unaccent(lower(:q))) DESC, {order}"
@@ -129,10 +146,50 @@ def person_positions(slug: str, conn: Connection = Depends(db)):
         SELECT s.id AS security_id, s.ticker, s.market_symbol, s.name, COALESCE(s.sector, 'Non classé') AS sector,
                s.country, s.currency, pos.shares::float, pos.avg_cost_usd::float, pos.cost_usd::float,
                pos.price_usd::float, pos.value_usd::float, pos.unrealized_usd::float, pos.realized_usd::float,
-               pos.perf_pct::float, pos.weight_pct::float, pos.basis, pos.as_of, pos.first_date
+               pos.perf_pct::float, pos.weight_pct::float, pos.basis, pos.as_of, pos.first_date, pos.is_floor
         FROM positions pos JOIN securities s ON s.id = pos.security_id
         WHERE pos.person_id = :id AND pos.value_usd > 0
         ORDER BY pos.value_usd DESC""", id=p["id"])
+
+
+@app.get("/persons/{slug}/activity")
+def person_activity(slug: str, conn: Connection = Depends(db)):
+    """Flux déclarés : achats/ventes par mois, titres les plus échangés, répartition sectorielle des opérations.
+    Rend lisibles les profils dont seul le flux d'opérations est connu (STOCK Act, OGE, BaFin, CNMV…)."""
+    p = _person(conn, slug)
+    monthly = fetch_all(conn, f"""
+        SELECT to_char(date_trunc('month', t.tx_date), 'YYYY-MM') AS month,
+               COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'BUY'), 0)::float AS buy_usd,
+               COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'SELL'), 0)::float AS sell_usd,
+               count(*) FILTER (WHERE t.tx_type = 'BUY')::int AS n_buys,
+               count(*) FILTER (WHERE t.tx_type = 'SELL')::int AS n_sells
+        FROM transactions t WHERE t.person_id = :id AND t.tx_type IN ('BUY', 'SELL')
+          AND t.tx_date > (SELECT max(tx_date) FROM transactions WHERE person_id = :id) - interval '3 years'
+        GROUP BY 1 ORDER BY 1""", id=p["id"])
+    top = fetch_all(conn, f"""
+        SELECT COALESCE(s.ticker, '') AS ticker, s.market_symbol,
+               COALESCE(s.name, split_part(t.asset_description, ' — ', 1)) AS name, s.sector,
+               count(*) FILTER (WHERE t.tx_type = 'BUY')::int AS n_buys,
+               count(*) FILTER (WHERE t.tx_type = 'SELL')::int AS n_sells,
+               COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'BUY'), 0)::float AS buy_usd,
+               COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'SELL'), 0)::float AS sell_usd,
+               max(t.tx_date) AS last_date
+        FROM transactions t LEFT JOIN securities s ON s.id = t.security_id
+        WHERE t.person_id = :id AND t.tx_type IN ('BUY', 'SELL')
+        GROUP BY 1, 2, 3, 4
+        ORDER BY COALESCE(sum({TX_USD}), 0) DESC, count(*) DESC LIMIT 25""", id=p["id"])
+    sectors = fetch_all(conn, f"""
+        SELECT COALESCE(s.sector, 'Non classé') AS sector,
+               COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'BUY'), 0)::float AS buy_usd,
+               COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'SELL'), 0)::float AS sell_usd,
+               count(*)::int AS n
+        FROM transactions t LEFT JOIN securities s ON s.id = t.security_id
+        WHERE t.person_id = :id AND t.tx_type IN ('BUY', 'SELL') AND t.security_id IS NOT NULL
+        GROUP BY 1 ORDER BY COALESCE(sum({TX_USD}), 0) DESC""", id=p["id"])
+    n_traded = fetch_one(conn, """SELECT count(DISTINCT t.security_id)::int AS n FROM transactions t
+                                  WHERE t.person_id = :id AND t.tx_type IN ('BUY', 'SELL') AND t.security_id IS NOT NULL""",
+                         id=p["id"])["n"]
+    return {"monthly": monthly, "top": top, "sectors": sectors, "n_traded": n_traded}
 
 
 @app.get("/persons/{slug}/sectors")
@@ -198,7 +255,7 @@ def person_unlisted(slug: str, conn: Connection = Depends(db)):
 def search(q: str = Query(..., min_length=1, max_length=100), conn: Connection = Depends(db)):
     """Autocomplétion : personnes (nom / organisation) et titres (ticker / nom de société)."""
     persons = fetch_all(conn, f"""
-        SELECT p.slug, p.full_name, p.country, p.category, p.organization,
+        SELECT p.slug, p.full_name, p.photo_url, p.country, p.category, p.organization,
                COALESCE(s.total_value_usd, 0)::float AS total_value_usd
         FROM persons p LEFT JOIN person_stats s ON s.person_id = p.id
         WHERE {NAME_MATCH}
@@ -225,7 +282,7 @@ def holders(
     params = {"ids": [s["id"] for s in secs], "country": country}
     cf = "AND p.country = :country" if country else ""
     rows = fetch_all(conn, f"""
-        SELECT p.slug, p.full_name, p.country, p.category, p.role, p.organization,
+        SELECT p.slug, p.full_name, p.photo_url, p.country, p.category, p.role, p.organization,
                sum(pos.value_usd)::float AS value_usd, sum(pos.shares)::float AS shares,
                (sum(pos.value_usd) / NULLIF(sum(pos.cost_usd), 0) * 100 - 100)::float AS perf_pct,
                max(pos.weight_pct)::float AS weight_pct, max(pos.as_of) AS as_of,
@@ -245,13 +302,13 @@ def security(symbol: str, conn: Connection = Depends(db)):
     s["last_price"] = fetch_one(conn, "SELECT date, close::float FROM prices WHERE security_id=:id ORDER BY date DESC LIMIT 1",
                                 id=s["id"])
     s["holders"] = fetch_all(conn, """
-        SELECT p.slug, p.full_name, p.country, p.category, p.role, pos.shares::float, pos.value_usd::float,
+        SELECT p.slug, p.full_name, p.photo_url, p.country, p.category, p.role, pos.shares::float, pos.value_usd::float,
                pos.perf_pct::float, pos.weight_pct::float, pos.as_of, pos.basis
         FROM positions pos JOIN persons p ON p.id = pos.person_id
         WHERE pos.security_id = :id AND pos.value_usd > 0 ORDER BY pos.value_usd DESC""", id=s["id"])
     s["transactions"] = fetch_all(conn, """
         SELECT t.tx_date, t.tx_type, t.amount::float, t.amount_min::float, t.amount_max::float, t.shares::float,
-               t.currency, t.source, t.source_url, p.slug, p.full_name, p.country
+               t.currency, t.source, t.source_url, p.slug, p.full_name, p.photo_url, p.country
         FROM transactions t JOIN persons p ON p.id = t.person_id
         WHERE t.security_id = :id ORDER BY t.tx_date DESC LIMIT 100""", id=s["id"])
     s["prices"] = fetch_all(conn, """SELECT date, close::float FROM prices WHERE security_id=:id
@@ -274,7 +331,7 @@ def recent_transactions(
     return fetch_all(conn, f"""
         SELECT t.tx_date, t.tx_type, t.amount::float, t.amount_min::float, t.amount_max::float, t.currency,
                t.source, t.asset_description, s.ticker, s.market_symbol, s.name AS security_name,
-               p.slug, p.full_name, p.country, p.category
+               p.slug, p.full_name, p.photo_url, p.country, p.category
         FROM transactions t JOIN persons p ON p.id = t.person_id LEFT JOIN securities s ON s.id = t.security_id
         WHERE {" AND ".join(where)} ORDER BY t.tx_date DESC, t.id DESC LIMIT :limit""",
         country=country, t=tx_type, limit=limit)
@@ -285,4 +342,5 @@ def fx(conn: Connection = Depends(db)):
     """Derniers taux : 1 unité de devise = rate_usd USD."""
     rows = fetch_all(conn, """SELECT DISTINCT ON (currency) currency, rate_usd::float, date
                               FROM fx_rates ORDER BY currency, date DESC""")
-    return {"USD": 1.0, **{r["currency"]: r["rate_usd"] for r in rows}}
+    return {"USD": 1.0, **{r["currency"]: r["rate_usd"] for r in rows},
+            "_date": max((r["date"] for r in rows), default=None), "_source": "BCE / ECB"}

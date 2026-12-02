@@ -65,11 +65,12 @@ class PasswordIn(BaseModel):
 
 
 class SettingsIn(BaseModel):
-    currency: Literal["USD", "EUR", "CAD"] = "USD"
+    currency: Literal["USD", "EUR", "CAD", "GBP", "CHF"] = "USD"
     theme: Literal["system", "light", "dark"] = "system"
-    default_country: Literal["ALL", "US", "CA", "FR", "IT"] = "ALL"
+    default_country: Literal["ALL", "US", "CA", "FR", "IT", "GB", "DE", "ES"] = "ALL"
     hide_small_positions: bool = False
     email_alerts: bool = False
+    language: Literal["fr", "en"] = "fr"
 
 
 # ---------------------------------------------------------------- jetons
@@ -94,7 +95,7 @@ def current_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer), c
 
 
 def _settings(conn: Connection, uid: int) -> dict:
-    s = fetch_one(conn, """SELECT currency, theme, default_country, hide_small_positions, email_alerts
+    s = fetch_one(conn, """SELECT currency, theme, default_country, hide_small_positions, email_alerts, language
                            FROM user_settings WHERE user_id=:id""", id=uid)
     return s or SettingsIn().model_dump()
 
@@ -184,18 +185,19 @@ def get_settings_route(user: dict = Depends(current_user), conn: Connection = De
 @app.put("/settings")
 def put_settings(body: SettingsIn, user: dict = Depends(current_user), conn: Connection = Depends(db)):
     conn.execute(text("""
-        INSERT INTO user_settings (user_id, currency, theme, default_country, hide_small_positions, email_alerts)
-        VALUES (:id, :currency, :theme, :default_country, :hide_small_positions, :email_alerts)
+        INSERT INTO user_settings (user_id, currency, theme, default_country, hide_small_positions, email_alerts, language)
+        VALUES (:id, :currency, :theme, :default_country, :hide_small_positions, :email_alerts, :language)
         ON CONFLICT (user_id) DO UPDATE SET currency=EXCLUDED.currency, theme=EXCLUDED.theme,
             default_country=EXCLUDED.default_country, hide_small_positions=EXCLUDED.hide_small_positions,
-            email_alerts=EXCLUDED.email_alerts, updated_at=now()"""), {"id": user["id"], **body.model_dump()})
+            email_alerts=EXCLUDED.email_alerts, language=EXCLUDED.language, updated_at=now()"""),
+        {"id": user["id"], **body.model_dump()})
     return body.model_dump()
 
 
 @app.get("/favorites")
 def favorites(user: dict = Depends(current_user), conn: Connection = Depends(db)):
     return fetch_all(conn, """
-        SELECT p.slug, p.full_name, p.country, p.category, p.role, p.organization,
+        SELECT p.slug, p.full_name, p.photo_url, p.country, p.category, p.role, p.organization,
                COALESCE(s.total_value_usd, 0)::float AS total_value_usd, s.perf_pct::float AS perf_pct,
                s.last_activity, f.created_at
         FROM user_favorites f JOIN persons p ON p.id = f.person_id LEFT JOIN person_stats s ON s.person_id = p.id

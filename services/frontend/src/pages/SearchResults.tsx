@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type Holder, type PersonSummary, type SecurityHit } from "../api";
-import { Card, CategoryTag, CountryTag, Empty, Loading, PersonLink, Segmented } from "../components/ui";
+import { Card, CategoryTag, CountryTag, Empty, Loading, PersonCell, Segmented } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass } from "../format";
+import { orgLabel, roleLabel } from "../i18n";
 import { useSession } from "../session";
+import { PersonFigure } from "./Home";
 
 type Mode = "personne" | "action";
 
@@ -11,7 +13,7 @@ export function SearchResults() {
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
   const mode: Mode = params.get("mode") === "action" ? "action" : "personne";
-  const { money } = useSession();
+  const { money, t, lang } = useSession();
   const [persons, setPersons] = useState<PersonSummary[] | null>(null);
   const [holders, setHolders] = useState<{ securities: SecurityHit[]; holders: Holder[] } | null>(null);
 
@@ -28,56 +30,64 @@ export function SearchResults() {
 
   return (
     <div className="stack">
-      <div className="filters">
-        <h1 className="h-inline">Résultats pour « {q} »</h1>
+      <div className="filters-row">
+        <h1 className="h-inline">{t("results.title", { q })}</h1>
         <Segmented<Mode>
-          label="Type de recherche"
+          label={t("results.mode")}
           value={mode}
           onChange={(m) => setParams({ q, mode: m })}
           options={[
-            { value: "personne", label: "Par nom" },
-            { value: "action", label: "Par action détenue" },
+            { value: "personne", label: t("results.byName") },
+            { value: "action", label: t("results.byStock") },
           ]}
         />
       </div>
 
       {mode === "personne" ? (
-        <Card title="Personnes">
+        <Card title={t("home.people")}>
           {!persons ? (
             <Loading />
           ) : persons.length === 0 ? (
             <Empty>
-              Personne ne correspond. <Link to={`/recherche?q=${encodeURIComponent(q)}&mode=action`}>Chercher « {q} » comme action →</Link>
+              {t("results.noPerson")} <Link to={`/recherche?q=${encodeURIComponent(q)}&mode=action`}>{t("results.tryStock", { q })}</Link>
             </Empty>
           ) : (
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Nom</th>
-                    <th className="hide-sm">Catégorie</th>
-                    <th className="num">Valorisation</th>
-                    <th className="num">Perf.</th>
-                    <th className="num hide-sm">Dernière activité</th>
+                    <th>{t("col.name")}</th>
+                    <th className="hide-sm">{t("col.category")}</th>
+                    <th className="num">
+                      {t("col.value")} / {t("col.flow")}
+                    </th>
+                    <th className="num">{t("col.perf")}</th>
+                    <th className="num hide-sm">{t("col.lastActivity")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {persons.map((p) => (
                     <tr key={p.slug}>
                       <td>
-                        <div className="cell-person">
-                          <PersonLink slug={p.slug} name={p.full_name} />
-                          <span className="muted small">
-                            <CountryTag country={p.country} /> {p.organization ?? p.role}
-                          </span>
-                        </div>
+                        <PersonCell
+                          slug={p.slug}
+                          name={p.full_name}
+                          photo={p.photo_url}
+                          sub={
+                            <>
+                              <CountryTag country={p.country} /> {orgLabel(lang, p.organization) || roleLabel(lang, p.role)}
+                            </>
+                          }
+                        />
                       </td>
                       <td className="hide-sm">
                         <CategoryTag category={p.category} />
                       </td>
-                      <td className="num">{money(p.total_value_usd, true)}</td>
-                      <td className={`num ${perfClass(p.perf_pct)}`}>{fmtPct(p.perf_pct)}</td>
-                      <td className="num hide-sm muted">{fmtDate(p.last_activity)}</td>
+                      <td className="num">
+                        <PersonFigure p={p} />
+                      </td>
+                      <td className={`num ${perfClass(p.perf_pct)}`}>{fmtPct(lang, p.perf_pct)}</td>
+                      <td className="num hide-sm muted">{fmtDate(lang, p.last_activity)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -87,7 +97,7 @@ export function SearchResults() {
         </Card>
       ) : (
         <Card
-          title="Détenteurs"
+          title={t("results.holders")}
           actions={
             holders &&
             holders.securities.length > 0 && (
@@ -104,36 +114,40 @@ export function SearchResults() {
           {!holders ? (
             <Loading />
           ) : holders.securities.length === 0 ? (
-            <Empty>Aucune action ne correspond à « {q} ».</Empty>
+            <Empty>{t("results.noStock", { q })}</Empty>
           ) : holders.holders.length === 0 ? (
-            <Empty>Aucune personne suivie ne détient {holders.securities.map((s) => s.ticker).join(", ")} actuellement.</Empty>
+            <Empty>{t("results.noHolder", { t: holders.securities.map((s) => s.ticker).join(", ") })}</Empty>
           ) : (
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Personne</th>
-                    <th>Titres</th>
-                    <th className="num">Quantité</th>
-                    <th className="num">Valeur</th>
-                    <th className="num">Perf.</th>
+                    <th>{t("col.person")}</th>
+                    <th>{t("col.tickers")}</th>
+                    <th className="num">{t("col.shares")}</th>
+                    <th className="num">{t("col.valueShort")}</th>
+                    <th className="num">{t("col.perf")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {holders.holders.map((h) => (
                     <tr key={h.slug}>
                       <td>
-                        <div className="cell-person">
-                          <PersonLink slug={h.slug} name={h.full_name} />
-                          <span className="muted small">
-                            <CountryTag country={h.country} /> <CategoryTag category={h.category} />
-                          </span>
-                        </div>
+                        <PersonCell
+                          slug={h.slug}
+                          name={h.full_name}
+                          photo={h.photo_url}
+                          sub={
+                            <>
+                              <CountryTag country={h.country} /> <CategoryTag category={h.category} />
+                            </>
+                          }
+                        />
                       </td>
                       <td>{(h.tickers ?? []).join(", ")}</td>
-                      <td className="num">{fmtNumber(h.shares)}</td>
+                      <td className="num">{fmtNumber(lang, h.shares)}</td>
                       <td className="num">{money(h.value_usd, true)}</td>
-                      <td className={`num ${perfClass(h.perf_pct)}`}>{fmtPct(h.perf_pct)}</td>
+                      <td className={`num ${perfClass(h.perf_pct)}`}>{fmtPct(lang, h.perf_pct)}</td>
                     </tr>
                   ))}
                 </tbody>

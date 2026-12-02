@@ -1,19 +1,41 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type Favorite, type FeedItem, type Overview, type PersonSummary } from "../api";
+import { api, type Country, type Favorite, type FeedItem, type Overview, type PersonSummary } from "../api";
 import { SearchBox } from "../components/SearchBox";
-import { Card, CategoryTag, CountryTag, Empty, Loading, PersonLink, Segmented, TxBadge } from "../components/ui";
-import { COUNTRY_FLAG, SOURCE_LABEL, fmtDate, fmtNative, fmtPct, perfClass } from "../format";
+import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Loading, Pager, PersonCell, Segmented, TxBadge } from "../components/ui";
+import { COUNTRIES, COUNTRY_FLAG, countryLabel, fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
+import { orgLabel, roleLabel } from "../i18n";
 import { useSession } from "../session";
 
-type CountryF = "ALL" | "US" | "CA" | "FR" | "IT";
+type CountryF = "ALL" | Country;
 type CategoryF = "ALL" | "politician" | "investor" | "executive";
+type SortF = "value" | "perf" | "activity" | "volume";
+
+/** Valeur principale d'une ligne : valorisation si connue, sinon le flux déclaré (achats / ventes). */
+export function PersonFigure({ p }: { p: PersonSummary }) {
+  const { money, t } = useSession();
+  if (p.total_value_usd > 0)
+    return (
+      <span>
+        {p.has_floor_values && <span className="muted" title={t("kpi.floor")}>≥ </span>}
+        {money(p.total_value_usd, true)}
+      </span>
+    );
+  if (p.n_buys || p.n_sells)
+    return (
+      <span className="flow-mini" title={t("flow.summary", { b: p.n_buys, s: p.n_sells })}>
+        <span className="pos">▲ {money(p.buy_volume_usd, true)}</span>
+        <span className="neg">▼ {money(p.sell_volume_usd, true)}</span>
+      </span>
+    );
+  return <span className="muted">—</span>;
+}
 
 export function Home() {
-  const { settings, user, money } = useSession();
+  const { settings, user, money, t, lang } = useSession();
   const [country, setCountry] = useState<CountryF>(settings.default_country);
   const [category, setCategory] = useState<CategoryF>("ALL");
-  const [sort, setSort] = useState<"value" | "perf" | "activity">("value");
+  const [sort, setSort] = useState<SortF>("value");
   const [persons, setPersons] = useState<{ total: number; items: PersonSummary[] } | null>(null);
   const [feed, setFeed] = useState<FeedItem[] | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -51,34 +73,54 @@ export function Home() {
     else setFavorites([]);
   }, [user]);
 
+  const byCountry = (c: Country) => overview?.counts.filter((x) => x.country === c).reduce((s, x) => s + x.n, 0) ?? 0;
+
   return (
     <div className="stack">
       <section className="hero">
-        <h1>Qui achète quoi ?</h1>
-        <p className="muted">
-          Portefeuilles et transactions boursières déclarés par les élus, investisseurs et dirigeants des États-Unis, du
-          Canada, de France et d'Italie, d'après les sources officielles (STOCK Act, SEC 13F et Form 4, HATVP).
-        </p>
-        <SearchBox large autoFocus />
-        {overview && (
-          <p className="hero-stats muted small">
-            {overview.totals.persons.toLocaleString("fr-FR")} personnes · {overview.totals.transactions.toLocaleString("fr-FR")}{" "}
-            transactions · {overview.totals.holdings.toLocaleString("fr-FR")} lignes de portefeuille déclarées
-          </p>
-        )}
+        <div className="hero-inner">
+          <p className="eyebrow">Fortuna · Insider & political disclosures</p>
+          <h1>{t("home.title")}</h1>
+          <p className="hero-sub">{t("home.subtitle")}</p>
+          <SearchBox large autoFocus />
+          {overview && (
+            <dl className="hero-stats">
+              <div>
+                <dt>{t("home.people")}</dt>
+                <dd>{fmtNumber(lang, overview.totals.persons)}</dd>
+              </div>
+              <div>
+                <dt>{t("kpi.declaredTx")}</dt>
+                <dd>{fmtNumber(lang, overview.totals.transactions)}</dd>
+              </div>
+              <div>
+                <dt>{t("person.snapshots")}</dt>
+                <dd>{fmtNumber(lang, overview.totals.holdings)}</dd>
+              </div>
+              <div>
+                <dt>{t("filter.country")}</dt>
+                <dd>{COUNTRIES.map((c) => COUNTRY_FLAG[c]).join(" ")}</dd>
+              </div>
+            </dl>
+          )}
+        </div>
       </section>
 
       {user && favorites.length > 0 && (
-        <Card title="Mes personnes suivies">
+        <Card title={t("home.following")}>
           <div className="fav-grid">
             {favorites.map((f) => (
               <Link key={f.slug} to={`/personne/${f.slug}`} className="fav">
-                <span className="fav-name">
-                  {COUNTRY_FLAG[f.country]} {f.full_name}
-                </span>
-                <span className="muted small">{f.organization ?? f.role}</span>
-                <span className="fav-figs">
-                  <b>{money(f.total_value_usd, true)}</b> <span className={perfClass(f.perf_pct)}>{fmtPct(f.perf_pct)}</span>
+                <Avatar url={f.photo_url} name={f.full_name} />
+                <span className="fav-body">
+                  <span className="fav-name">
+                    {COUNTRY_FLAG[f.country]} {f.full_name}
+                  </span>
+                  <span className="muted small">{orgLabel(lang, f.organization) || roleLabel(lang, f.role)}</span>
+                  <span className="fav-figs">
+                    {f.total_value_usd ? <b>{money(f.total_value_usd, true)}</b> : null}
+                    <span className={perfClass(f.perf_pct)}>{fmtPct(lang, f.perf_pct)}</span>
+                  </span>
                 </span>
               </Link>
             ))}
@@ -87,77 +129,97 @@ export function Home() {
       )}
 
       <div className="filters">
-        <Segmented<CountryF>
-          label="Pays"
-          value={country}
-          onChange={setCountry}
-          options={[
-            { value: "ALL", label: "Tous" },
-            { value: "US", label: "🇺🇸 US" },
-            { value: "CA", label: "🇨🇦 Canada" },
-            { value: "FR", label: "🇫🇷 France" },
-            { value: "IT", label: "🇮🇹 Italie" },
-          ]}
-        />
-        <Segmented<CategoryF>
-          label="Catégorie"
-          value={category}
-          onChange={setCategory}
-          options={[
-            { value: "ALL", label: "Tous" },
-            { value: "politician", label: "Élus" },
-            { value: "investor", label: "Investisseurs" },
-            { value: "executive", label: "Dirigeants" },
-          ]}
-        />
-        <Segmented
-          label="Tri"
-          value={sort}
-          onChange={setSort}
-          options={[
-            { value: "value", label: "Valorisation" },
-            { value: "perf", label: "Performance" },
-            { value: "activity", label: "Activité récente" },
-          ]}
-        />
+        <div className="chips" role="radiogroup" aria-label={t("filter.country")}>
+          {(["ALL", ...COUNTRIES] as CountryF[]).map((c) => (
+            <button
+              key={c}
+              type="button"
+              role="radio"
+              aria-checked={country === c}
+              className={`chip ${country === c ? "on" : ""}`}
+              onClick={() => setCountry(c)}
+            >
+              {c === "ALL" ? t("filter.all") : `${COUNTRY_FLAG[c]} ${countryLabel(lang, c)}`}
+              {c !== "ALL" && overview && <span className="chip-count">{byCountry(c)}</span>}
+            </button>
+          ))}
+        </div>
+        <div className="filters-row">
+          <Segmented<CategoryF>
+            label={t("filter.category")}
+            value={category}
+            onChange={setCategory}
+            options={[
+              { value: "ALL", label: t("filter.all") },
+              { value: "politician", label: t("filter.politicians") },
+              { value: "investor", label: t("filter.investors") },
+              { value: "executive", label: t("filter.executives") },
+            ]}
+          />
+          <Segmented<SortF>
+            label={t("filter.sort")}
+            value={sort}
+            onChange={setSort}
+            options={[
+              { value: "value", label: t("sort.value") },
+              { value: "volume", label: t("sort.volume") },
+              { value: "perf", label: t("sort.perf") },
+              { value: "activity", label: t("sort.activity") },
+            ]}
+          />
+        </div>
       </div>
 
       <div className="grid-2-1">
-        <Card title="Personnes" actions={persons && <span className="muted small">{persons.total.toLocaleString("fr-FR")} résultats</span>}>
+        <Card
+          title={t("home.people")}
+          actions={persons && <span className="muted small">{t("home.results", { n: fmtNumber(lang, persons.total) })}</span>}
+        >
           {!persons ? (
             <Loading />
           ) : persons.items.length === 0 ? (
-            <Empty>Aucune donnée pour ces filtres. Les collecteurs alimentent la base au fil des dépôts officiels.</Empty>
+            <Empty>{t("home.noData")}</Empty>
           ) : (
             <>
               <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Nom</th>
-                      <th className="hide-sm">Catégorie</th>
-                      <th className="num">Valorisation</th>
-                      <th className="num">Perf.</th>
-                      <th className="num hide-sm">Dernière activité</th>
+                      <th>{t("col.name")}</th>
+                      <th className="hide-sm">{t("col.category")}</th>
+                      <th className="num">
+                        {t("col.value")} / {t("col.flow")}
+                      </th>
+                      <th className="num">{t("col.perf")}</th>
+                      <th className="num hide-sm">{t("col.lastActivity")}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {persons.items.map((p) => (
                       <tr key={p.slug}>
                         <td>
-                          <div className="cell-person">
-                            <PersonLink slug={p.slug} name={p.full_name} />
-                            <span className="muted small">
-                              <CountryTag country={p.country} /> {p.organization ?? p.role}
-                            </span>
-                          </div>
+                          <PersonCell
+                            slug={p.slug}
+                            name={p.full_name}
+                            photo={p.photo_url}
+                            sub={
+                              <>
+                                <CountryTag country={p.country} /> {orgLabel(lang, p.organization) || roleLabel(lang, p.role)}
+                              </>
+                            }
+                          />
                         </td>
                         <td className="hide-sm">
                           <CategoryTag category={p.category} />
                         </td>
-                        <td className="num">{p.total_value_usd ? money(p.total_value_usd, true) : "—"}</td>
-                        <td className={`num ${perfClass(p.perf_pct)}`}>{fmtPct(p.perf_pct)}</td>
-                        <td className="num hide-sm muted">{fmtDate(p.last_activity)}</td>
+                        <td className="num">
+                          <PersonFigure p={p} />
+                          {p.total_value_usd === 0 && (p.n_buys > 0 || p.n_sells > 0) && (
+                            <div className="muted small">{t("flow.summary", { b: p.n_buys, s: p.n_sells })}</div>
+                          )}
+                        </td>
+                        <td className={`num ${perfClass(p.perf_pct)}`}>{fmtPct(lang, p.perf_pct)}</td>
+                        <td className="num hide-sm muted">{fmtDate(lang, p.last_activity)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -168,29 +230,34 @@ export function Home() {
           )}
         </Card>
 
-        <Card title="Dernières transactions déclarées">
+        <Card title={t("home.feed")}>
           {!feed ? (
             <Loading />
           ) : feed.length === 0 ? (
-            <Empty>Aucune transaction pour l'instant.</Empty>
+            <Empty>{t("home.noFeed")}</Empty>
           ) : (
             <ul className="feed">
-              {feed.map((t, i) => (
+              {feed.map((f, i) => (
                 <li key={i}>
-                  <div className="feed-top">
-                    <TxBadge type={t.tx_type} />
-                    {t.market_symbol ? (
-                      <Link to={`/action/${encodeURIComponent(t.market_symbol)}`} className="ticker">
-                        {t.ticker}
-                      </Link>
-                    ) : (
-                      <span className="muted small ellipsis">{t.asset_description}</span>
-                    )}
-                    <span className="feed-amount">{amountLabel(t, money)}</span>
-                  </div>
-                  <div className="feed-bottom muted small">
-                    {COUNTRY_FLAG[t.country]} <PersonLink slug={t.slug} name={t.full_name} /> · {fmtDate(t.tx_date)} ·{" "}
-                    {SOURCE_LABEL[t.source] ?? t.source}
+                  <Avatar url={f.photo_url} name={f.full_name} size="sm" />
+                  <div className="feed-body">
+                    <div className="feed-top">
+                      <TxBadge type={f.tx_type} />
+                      {f.market_symbol ? (
+                        <Link to={`/action/${encodeURIComponent(f.market_symbol)}`} className="ticker">
+                          {f.ticker}
+                        </Link>
+                      ) : (
+                        <span className="muted small ellipsis">{f.asset_description}</span>
+                      )}
+                      <span className="feed-amount">
+                        <Amount t={f} />
+                      </span>
+                    </div>
+                    <div className="feed-bottom muted small">
+                      {COUNTRY_FLAG[f.country]} <Link to={`/personne/${f.slug}`}>{f.full_name}</Link> · {fmtDate(lang, f.tx_date)} ·{" "}
+                      {SOURCE_LABEL[f.source] ?? f.source}
+                    </div>
                   </div>
                 </li>
               ))}
@@ -198,34 +265,6 @@ export function Home() {
           )}
         </Card>
       </div>
-    </div>
-  );
-}
-
-export function amountLabel(
-  t: { amount: number | null; amount_min: number | null; amount_max: number | null; currency: string },
-  money: (v: number | null | undefined, compact?: boolean) => string,
-) {
-  if (t.amount_min !== null && t.amount_max !== null && t.amount_min !== t.amount_max)
-    return `${fmtNative(t.amount_min, t.currency, true)} – ${fmtNative(t.amount_max, t.currency, true)}`;
-  if (t.amount !== null) return t.currency === "USD" ? money(t.amount, true) : fmtNative(t.amount, t.currency, true);
-  return "—";
-}
-
-export function Pager({ page, total, size, onPage }: { page: number; total: number; size: number; onPage: (p: number) => void }) {
-  const pages = Math.ceil(total / size);
-  if (pages <= 1) return null;
-  return (
-    <div className="pager">
-      <button className="btn btn-ghost" disabled={page === 0} onClick={() => onPage(page - 1)}>
-        ← Précédent
-      </button>
-      <span className="muted small">
-        Page {page + 1} / {pages}
-      </span>
-      <button className="btn btn-ghost" disabled={page + 1 >= pages} onClick={() => onPage(page + 1)}>
-        Suivant →
-      </button>
     </div>
   );
 }
