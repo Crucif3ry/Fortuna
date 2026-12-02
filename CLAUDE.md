@@ -82,7 +82,8 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   par catégorie/pays (`photos.pick_entity`) ; personnes morales (`persons.is_entity`) sans photo. Les images
   sont téléchargées une fois, recadrées en vignette carrée 320 px (Pillow), stockées (`photos.cache_photos`, table
   `person_photos`) ; un lien mort (404) est oublié pour laisser Wikidata prendre le relais et servies par l'API
-  (`/api/persons/{slug}/photo`) : le navigateur ne charge jamais l'hôte d'origine ; `photo_url` exposé par
+  (`/api/persons/{slug}/photo`) : le navigateur ne charge jamais l'hôte d'origine ; sans portrait public (beaucoup de dirigeants BaFin/CNMV) : avatar
+  à initiales, ou photo fournie dont on détient les droits (`python -m market photos DIR`, `photo_source=manual`) ; `photo_url` exposé par
   l'API = cette route (null tant que la photo n'est pas en cache).
 - SEC : `SEC_USER_AGENT` obligatoire ("Nom email"), ≤ 10 req/s (limites dans `fortuna_common/http.py`).
 
@@ -94,6 +95,7 @@ docker compose up -d --build                     # stack complète -> http://loc
 docker compose run --rm collector-sec python -m collector run sec_13f   # collecte immédiate
 docker compose run --rm market python -m market pipeline                 # enrichir + cours + calcul
 docker compose run --rm market python -m market analytics                # recalcul seul
+docker compose run --rm -v ./photos:/photos market python -m market photos /photos   # photos fournies (<slug>.jpg)
 docker compose logs -f collector-us market
 ```
 

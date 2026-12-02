@@ -315,3 +315,21 @@ def test_auth_flow(pipeline):
     assert c.post("/login", json={"email": "alice@example.org", "password": "nouveau-mdp"}).status_code == 200
     assert c.delete("/me", headers=h).status_code == 204
     assert c.get("/me", headers=h).status_code == 401
+
+
+def test_manual_photo_import(api, tmp_path):
+    import io
+
+    from PIL import Image
+
+    from market import photos
+
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 600), (20, 40, 80)).save(buf, "PNG")
+    (tmp_path / "test-investor.png").write_bytes(buf.getvalue())
+    (tmp_path / "unknown-slug.png").write_bytes(buf.getvalue())
+    (tmp_path / "notes.txt").write_text("ignoré")
+    assert photos.import_photos(tmp_path) == 1
+    r = api.get("/persons/test-investor/photo")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert api.get("/persons/test-investor").json()["photo_url"] == "/api/persons/test-investor/photo"

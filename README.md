@@ -55,6 +55,13 @@ docker compose run --rm collector-us python -m collector run us_house us_senate
 docker compose run --rm market python -m market pipeline
 ```
 
+Photos : portraits officiels ou Wikidata récupérés automatiquement. Pour une personne sans portrait public,
+déposer une image dont vous avez les droits dans `photos/<slug>.jpg` (le slug est la fin de l'URL du profil) puis :
+
+```bash
+docker compose run --rm -v ./photos:/photos market python -m market photos /photos
+```
+
 ## Architecture
 
 | Service | Rôle |

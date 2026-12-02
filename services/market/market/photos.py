@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 import time
 from urllib.parse import quote
 
@@ -271,3 +272,34 @@ def refresh_photos(http: RateLimitedClient, limit: int | None = None) -> int:
     log.info("Photos : %d trouvées sur %d personnes examinées", found, len(rows))
     cache_photos(http)
     return found
+
+
+IMPORT_EXT = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+def import_photos(folder: str | Path) -> int:
+    """Importe des photos fournies à la main (droits détenus par l'utilisateur) : un fichier `<slug>.jpg|png|webp`
+    par personne. Recadrées en vignette comme les autres, elles priment sur la recherche automatique."""
+    done = 0
+    for f in sorted(Path(folder).iterdir()):
+        if f.suffix.lower() not in IMPORT_EXT:
+            continue
+        thumb = to_thumbnail(f.read_bytes())
+        if not thumb:
+            log.warning("Image illisible : %s", f.name)
+            continue
+        url = f"manual:{f.name}"
+        with transaction() as c:
+            pid = c.execute(text("SELECT id FROM persons WHERE slug=:s"), {"s": f.stem}).scalar()
+            if pid is None:
+                log.warning("Aucune personne pour %s (le nom du fichier doit être le slug du profil)", f.name)
+                continue
+            c.execute(text("""UPDATE persons SET photo_url=:u, photo_source='manual', photo_checked_at=now()
+                              WHERE id=:id"""), {"u": url, "id": pid})
+            c.execute(text("""INSERT INTO person_photos (person_id, content_type, data, source_url)
+                              VALUES (:p, :t, :d, :u) ON CONFLICT (person_id) DO UPDATE SET content_type=EXCLUDED.content_type,
+                              data=EXCLUDED.data, source_url=EXCLUDED.source_url, fetched_at=now()"""),
+                      {"p": pid, "t": thumb[1], "d": thumb[0], "u": url})
+        done += 1
+    log.info("Photos importées : %d", done)
+    return done

@@ -3,6 +3,7 @@
   python -m market pipeline   # enrichissement + cours + calcul (une fois)
   python -m market analytics  # recalcul des portefeuilles seulement
   python -m market schedule   # planificateur (mode conteneur)
+  python -m market photos DIR # importe des photos fournies à la main (DIR/<slug>.jpg)
 """
 from __future__ import annotations
 
@@ -55,11 +56,16 @@ def on_new_data() -> None:
 def main() -> None:
     setup_logging()
     ap = argparse.ArgumentParser(prog="market")
-    ap.add_argument("cmd", choices=["pipeline", "analytics", "schedule"])
+    ap.add_argument("cmd", choices=["pipeline", "analytics", "schedule", "photos"])
+    ap.add_argument("folder", nargs="?", help="dossier de photos <slug>.jpg (commande photos)")
     args = ap.parse_args()
     wait_for_db()
     if args.cmd == "pipeline":
         pipeline()
+    elif args.cmd == "photos":
+        if not args.folder:
+            ap.error("photos : dossier requis")
+        photos.import_photos(args.folder)
     elif args.cmd == "analytics":
         jobs.compute_all()
     else:
