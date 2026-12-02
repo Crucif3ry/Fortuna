@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from urllib.parse import quote
 
 from sqlalchemy import text
@@ -237,15 +238,23 @@ def refresh_photos(http: RateLimitedClient, limit: int | None = None) -> int:
             LEFT JOIN person_stats s ON s.person_id = p.id
             WHERE p.photo_url IS NULL AND NOT p.is_entity
               AND (p.photo_checked_at IS NULL OR p.photo_checked_at < now() - interval '30 days')
-            ORDER BY COALESCE(s.total_value_usd, 0) + COALESCE(s.buy_volume_usd, 0) + COALESCE(s.sell_volume_usd, 0) DESC
+            ORDER BY (p.category = 'politician') DESC,
+                     COALESCE(s.total_value_usd, 0) + COALESCE(s.buy_volume_usd, 0) + COALESCE(s.sell_volume_usd, 0) DESC
             LIMIT :l""", l=limit)
-    found = 0
+    found = throttled = 0
+    pause = int(os.environ.get("PHOTOS_THROTTLE_PAUSE", "60"))
     for r in rows:
         try:
             res = find_photo(http, r["full_name"], r["category"], r["country"], r["wikidata_id"])
+            throttled = 0
         except WikimediaThrottled:
-            log.warning("Wikimedia limite nos requêtes (HTTP 429) : photos reportées au prochain passage")
-            break
+            throttled += 1
+            if throttled > 5:
+                log.warning("Wikimedia limite nos requêtes (HTTP 429) : photos reportées au prochain passage")
+                break
+            log.info("Wikimedia : pause de %ds (429)", pause * throttled)
+            time.sleep(pause * throttled)
+            continue
         except Exception:  # noqa: BLE001
             log.exception("Photo de %s", r["full_name"])
             res = None
