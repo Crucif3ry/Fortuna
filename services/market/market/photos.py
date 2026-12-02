@@ -100,6 +100,38 @@ def find_photo(http: RateLimitedClient, name: str, category: str, country: str,
     return pick_entity(entities, category, country)
 
 
+MAX_BYTES = 400_000
+
+
+def cache_photos(http: RateLimitedClient, limit: int = 300) -> int:
+    """Télécharge une fois chaque photo (Wikimedia, Parlement britannique, HATVP) et la stocke en base :
+    l'API la sert ensuite elle-même (/api/persons/{slug}/photo), sans lien direct vers l'hôte d'origine."""
+    with transaction() as c:
+        rows = fetch_all(c, """SELECT p.id, p.photo_url FROM persons p LEFT JOIN person_photos ph ON ph.person_id = p.id
+                               WHERE p.photo_url IS NOT NULL AND (ph.person_id IS NULL OR ph.source_url <> p.photo_url)
+                               LIMIT :l""", l=limit)
+    done = 0
+    for r in rows:
+        try:
+            resp = http.get(r["photo_url"], retries=1)
+        except Exception:  # noqa: BLE001
+            continue
+        ctype = resp.headers.get("content-type", "").split(";")[0].strip()
+        if resp.status_code == 429:
+            log.warning("Hôte des photos en limitation (429) : reprise au prochain passage")
+            break
+        if resp.status_code != 200 or not ctype.startswith("image/") or len(resp.content) > MAX_BYTES:
+            continue
+        with transaction() as c:
+            c.execute(text("""INSERT INTO person_photos (person_id, content_type, data, source_url)
+                              VALUES (:p, :t, :d, :u) ON CONFLICT (person_id) DO UPDATE SET content_type=EXCLUDED.content_type,
+                              data=EXCLUDED.data, source_url=EXCLUDED.source_url, fetched_at=now()"""),
+                      {"p": r["id"], "t": ctype, "d": resp.content, "u": r["photo_url"]})
+        done += 1
+    log.info("Photos mises en cache : %d/%d", done, len(rows))
+    return done
+
+
 def refresh_photos(http: RateLimitedClient, limit: int | None = None) -> int:
     limit = limit or int(os.environ.get("PHOTOS_MAX_PER_RUN", "300"))
     with transaction() as c:
@@ -129,4 +161,5 @@ def refresh_photos(http: RateLimitedClient, limit: int | None = None) -> int:
             else:
                 c.execute(text("UPDATE persons SET photo_checked_at=now() WHERE id=:id"), {"id": r["id"]})
     log.info("Photos : %d trouvées sur %d personnes examinées", found, len(rows))
+    cache_photos(http)
     return found

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from sqlalchemy.engine import Connection
 
 from fortuna_common.db import fetch_all, fetch_one, get_engine
@@ -42,7 +42,11 @@ def db():
         yield conn
 
 
-PERSON_COLS = """p.id, p.slug, p.full_name, p.category, p.country, p.role, p.organization, p.party, p.photo_url,
+PHOTO = """(CASE WHEN EXISTS (SELECT 1 FROM person_photos ph WHERE ph.person_id = p.id)
+              THEN '/api/persons/' || p.slug || '/photo' END)"""
+PERSON_COLS = """p.id, p.slug, p.full_name, p.category, p.country, p.role, p.organization, p.party,
+    (CASE WHEN EXISTS (SELECT 1 FROM person_photos ph WHERE ph.person_id = p.id)
+          THEN '/api/persons/' || p.slug || '/photo' END) AS photo_url,
     COALESCE(s.total_value_usd, 0)::float AS total_value_usd, COALESCE(s.total_cost_usd, 0)::float AS total_cost_usd,
     COALESCE(s.unrealized_usd, 0)::float AS unrealized_usd, COALESCE(s.realized_usd, 0)::float AS realized_usd,
     s.perf_pct::float AS perf_pct, COALESCE(s.n_positions, 0) AS n_positions,
@@ -137,6 +141,16 @@ def get_person(slug: str, conn: Connection = Depends(db)):
         s.update(SOURCES.get(s["source"], {"label": s["source"], "url": None}))
     p["sources"] = srcs
     return p
+
+
+@app.get("/persons/{slug}/photo")
+def person_photo(slug: str, conn: Connection = Depends(db)):
+    row = fetch_one(conn, """SELECT ph.content_type, ph.data FROM person_photos ph JOIN persons p ON p.id = ph.person_id
+                             WHERE p.slug = :s""", s=slug)
+    if not row:
+        raise HTTPException(404, "Pas de photo")
+    return Response(content=bytes(row["data"]), media_type=row["content_type"],
+                    headers={"Cache-Control": "public, max-age=604800"})
 
 
 @app.get("/persons/{slug}/positions")
@@ -255,7 +269,7 @@ def person_unlisted(slug: str, conn: Connection = Depends(db)):
 def search(q: str = Query(..., min_length=1, max_length=100), conn: Connection = Depends(db)):
     """Autocomplétion : personnes (nom / organisation) et titres (ticker / nom de société)."""
     persons = fetch_all(conn, f"""
-        SELECT p.slug, p.full_name, p.photo_url, p.country, p.category, p.organization,
+        SELECT p.slug, p.full_name, {PHOTO} AS photo_url, p.country, p.category, p.organization,
                COALESCE(s.total_value_usd, 0)::float AS total_value_usd
         FROM persons p LEFT JOIN person_stats s ON s.person_id = p.id
         WHERE {NAME_MATCH}
@@ -282,7 +296,7 @@ def holders(
     params = {"ids": [s["id"] for s in secs], "country": country}
     cf = "AND p.country = :country" if country else ""
     rows = fetch_all(conn, f"""
-        SELECT p.slug, p.full_name, p.photo_url, p.country, p.category, p.role, p.organization,
+        SELECT p.slug, p.full_name, {PHOTO} AS photo_url, p.country, p.category, p.role, p.organization,
                sum(pos.value_usd)::float AS value_usd, sum(pos.shares)::float AS shares,
                (sum(pos.value_usd) / NULLIF(sum(pos.cost_usd), 0) * 100 - 100)::float AS perf_pct,
                max(pos.weight_pct)::float AS weight_pct, max(pos.as_of) AS as_of,
@@ -301,14 +315,14 @@ def security(symbol: str, conn: Connection = Depends(db)):
         raise HTTPException(404, "Titre introuvable")
     s["last_price"] = fetch_one(conn, "SELECT date, close::float FROM prices WHERE security_id=:id ORDER BY date DESC LIMIT 1",
                                 id=s["id"])
-    s["holders"] = fetch_all(conn, """
-        SELECT p.slug, p.full_name, p.photo_url, p.country, p.category, p.role, pos.shares::float, pos.value_usd::float,
+    s["holders"] = fetch_all(conn, f"""
+        SELECT p.slug, p.full_name, {PHOTO} AS photo_url, p.country, p.category, p.role, pos.shares::float, pos.value_usd::float,
                pos.perf_pct::float, pos.weight_pct::float, pos.as_of, pos.basis
         FROM positions pos JOIN persons p ON p.id = pos.person_id
         WHERE pos.security_id = :id AND pos.value_usd > 0 ORDER BY pos.value_usd DESC""", id=s["id"])
-    s["transactions"] = fetch_all(conn, """
+    s["transactions"] = fetch_all(conn, f"""
         SELECT t.tx_date, t.tx_type, t.amount::float, t.amount_min::float, t.amount_max::float, t.shares::float,
-               t.currency, t.source, t.source_url, p.slug, p.full_name, p.photo_url, p.country
+               t.currency, t.source, t.source_url, p.slug, p.full_name, {PHOTO} AS photo_url, p.country
         FROM transactions t JOIN persons p ON p.id = t.person_id
         WHERE t.security_id = :id ORDER BY t.tx_date DESC LIMIT 100""", id=s["id"])
     s["prices"] = fetch_all(conn, """SELECT date, close::float FROM prices WHERE security_id=:id
@@ -331,7 +345,7 @@ def recent_transactions(
     return fetch_all(conn, f"""
         SELECT t.tx_date, t.tx_type, t.amount::float, t.amount_min::float, t.amount_max::float, t.currency,
                t.source, t.asset_description, s.ticker, s.market_symbol, s.name AS security_name,
-               p.slug, p.full_name, p.photo_url, p.country, p.category
+               p.slug, p.full_name, {PHOTO} AS photo_url, p.country, p.category
         FROM transactions t JOIN persons p ON p.id = t.person_id LEFT JOIN securities s ON s.id = t.security_id
         WHERE {" AND ".join(where)} ORDER BY t.tx_date DESC, t.id DESC LIMIT :limit""",
         country=country, t=tx_type, limit=limit)

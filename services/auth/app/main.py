@@ -197,7 +197,9 @@ def put_settings(body: SettingsIn, user: dict = Depends(current_user), conn: Con
 @app.get("/favorites")
 def favorites(user: dict = Depends(current_user), conn: Connection = Depends(db)):
     return fetch_all(conn, """
-        SELECT p.slug, p.full_name, p.photo_url, p.country, p.category, p.role, p.organization,
+        SELECT p.slug, p.full_name,
+               (CASE WHEN EXISTS (SELECT 1 FROM person_photos ph WHERE ph.person_id = p.id)
+                     THEN '/api/persons/' || p.slug || '/photo' END) AS photo_url, p.country, p.category, p.role, p.organization,
                COALESCE(s.total_value_usd, 0)::float AS total_value_usd, s.perf_pct::float AS perf_pct,
                s.last_activity, f.created_at
         FROM user_favorites f JOIN persons p ON p.id = f.person_id LEFT JOIN person_stats s ON s.person_id = p.id

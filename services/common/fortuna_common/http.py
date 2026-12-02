@@ -22,6 +22,7 @@ DEFAULT_RATES = {
     "query1.finance.yahoo.com": 2.0,
     "query2.finance.yahoo.com": 2.0,
     "stooq.com": 1.0,
+    "www.wikidata.org": 1.0,  # Wikimedia limite fortement les clients automatisés
 }
 
 

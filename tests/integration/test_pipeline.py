@@ -247,10 +247,26 @@ def test_security_page_and_feed(api):
     assert s["sector"] == "Technologie" and s["last_price"] and s["prices"]
     assert {h["full_name"] for h in s["holders"]} == {"Test Investor", "John Sample"}
     assert api.get("/securities/NOPE").status_code == 404
+    assert api.get("/persons/test-investor/photo").status_code == 404
     feed = api.get("/transactions/recent").json()
     assert feed and feed[0]["tx_date"] >= feed[-1]["tx_date"]
     assert api.get("/fx").json()["EUR"] == pytest.approx(1.10)
     assert api.get("/overview").json()["totals"]["persons"] == 5
+
+
+def test_cached_photo_is_served(api):
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+
+    jpeg = b"\xff\xd8\xff\xe0fake-jpeg"
+    with transaction() as c:
+        pid = c.execute(text("SELECT id FROM persons WHERE slug='jane-example'")).scalar_one()
+        c.execute(text("UPDATE persons SET photo_url='https://example.org/x.jpg' WHERE id=:p"), {"p": pid})
+        c.execute(text("INSERT INTO person_photos (person_id, content_type, data, source_url) VALUES (:p, 'image/jpeg', :d, "
+                       "'https://example.org/x.jpg') ON CONFLICT DO NOTHING"), {"p": pid, "d": jpeg})
+    r = api.get("/persons/jane-example/photo")
+    assert r.status_code == 200 and r.content == jpeg and r.headers["content-type"] == "image/jpeg"
+    assert api.get("/persons/jane-example").json()["photo_url"] == "/api/persons/jane-example/photo"
 
 
 def test_auth_flow(pipeline):
