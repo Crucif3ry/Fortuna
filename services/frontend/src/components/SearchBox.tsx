@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, type PersonHit, type SecurityHit } from "../api";
-import { categoryLabel, COUNTRY_FLAG } from "../format";
+import { categoryLabel } from "../format";
+import { Flag } from "./Flag";
 import { useSession } from "../session";
 import { Avatar } from "./ui";
 
@@ -113,7 +114,7 @@ export function SearchBox({ large = false, autoFocus = false }: { large?: boolea
                     <Avatar url={it.p.photo_url} name={it.p.full_name} size="sm" />
                   </span>
                   <span className="hit-main">
-                    {COUNTRY_FLAG[it.p.country]} {it.p.full_name}
+                    <Flag country={it.p.country} title={false} /> {it.p.full_name}
                   </span>
                   <span className="hit-sub">
                     {it.p.organization ?? categoryLabel(lang, it.p.category)}

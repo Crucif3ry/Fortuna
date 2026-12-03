@@ -7,7 +7,6 @@ const COUNTRY: Record<Lang, Record<Country, string>> = {
   fr: { US: "États-Unis", CA: "Canada", FR: "France", IT: "Italie", GB: "Royaume-Uni", DE: "Allemagne", ES: "Espagne" },
   en: { US: "United States", CA: "Canada", FR: "France", IT: "Italy", GB: "United Kingdom", DE: "Germany", ES: "Spain" },
 };
-export const COUNTRY_FLAG: Record<Country, string> = { US: "🇺🇸", CA: "🇨🇦", FR: "🇫🇷", IT: "🇮🇹", GB: "🇬🇧", DE: "🇩🇪", ES: "🇪🇸" };
 export const countryLabel = (lang: Lang, c: Country) => COUNTRY[lang][c] ?? c;
 
 const CATEGORY: Record<Lang, Record<Category, string>> = {

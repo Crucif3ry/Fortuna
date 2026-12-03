@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Category, Country, TxType } from "../api";
-import { categoryLabel, COUNTRY_FLAG, countryLabel, txLabel } from "../format";
+import { categoryLabel, countryLabel, txLabel } from "../format";
+import { translate, type Lang, type TKey } from "../i18n";
+import { Flag } from "./Flag";
 import { useSession } from "../session";
 
 export function Kpi({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: string }) {
@@ -18,24 +20,48 @@ export function CountryTag({ country }: { country: Country }) {
   const { lang } = useSession();
   return (
     <span className="tag" title={countryLabel(lang, country)}>
-      {COUNTRY_FLAG[country]} {country}
+      <Flag country={country} title={false} /> {country}
     </span>
   );
 }
 
-export function CategoryTag({ category }: { category: Category }) {
+/**
+ * Libellé à largeur stable : les versions FR et EN sont superposées (une seule visible), l'élément prend la largeur
+ * de la plus longue. Changer de langue ne fait donc plus bouger la mise en page.
+ */
+export function Both({ render, block = false }: { render: (lang: Lang) => ReactNode; block?: boolean }) {
   const { lang } = useSession();
-  return <span className={`tag tag-${category}`}>{categoryLabel(lang, category)}</span>;
+  const other: Lang = lang === "fr" ? "en" : "fr";
+  return (
+    <span className={block ? "tw tw-block" : "tw"}>
+      <span>{render(lang)}</span>
+      <span className="tw-alt" aria-hidden="true">
+        {render(other)}
+      </span>
+    </span>
+  );
+}
+
+/** Texte traduit à largeur stable (voir `Both`). */
+export function Tw({ k, vars, block }: { k: TKey; vars?: Record<string, string | number>; block?: boolean }) {
+  return <Both block={block} render={(l) => translate(l, k, vars)} />;
+}
+
+export function CategoryTag({ category }: { category: Category }) {
+  return (
+    <span className={`tag tag-${category}`}>
+      <Both render={(l) => categoryLabel(l, category)} />
+    </span>
+  );
 }
 
 /** Type d'opération : couleur + icône + libellé (jamais la couleur seule). */
 export function TxBadge({ type }: { type: TxType }) {
-  const { lang } = useSession();
   const icon = type === "BUY" ? "▲" : type === "SELL" ? "▼" : "•";
   const cls = type === "BUY" ? "buy" : type === "SELL" ? "sell" : "other";
   return (
     <span className={`tx-badge ${cls}`}>
-      <span aria-hidden="true">{icon}</span> {txLabel(lang, type)}
+      <span aria-hidden="true">{icon}</span> <Both render={(l) => txLabel(l, type)} />
     </span>
   );
 }
@@ -150,7 +176,7 @@ export function Segmented<T extends string>({
   label,
 }: {
   value: T;
-  options: { value: T; label: string }[];
+  options: { value: T; label: ReactNode }[];
   onChange: (v: T) => void;
   label: string;
 }) {

@@ -455,6 +455,14 @@ def test_auth_pro_features(pipeline, api_free, monkeypatch):
     assert r.status_code == 200, r.text
     assert r.json()["user"]["plan"] == "pro" and r.json()["user"]["is_admin"] is True
     admin = {"Authorization": f"Bearer {r.json()['token']}"}
+    # compte de démo : basculé en gratuit avec le toggle, il repart en Pro à la connexion suivante
+    assert c.put("/plan", json={"plan": "free"}, headers=admin).json()["plan"] == "free"
+    assert api_free.get("/plan", headers=admin).json()["plan"] == "free"
+    r = c.post("/login", json={"email": "admin", "password": "admin"})
+    assert r.json()["user"]["plan"] == "pro"
+    admin = {"Authorization": f"Bearer {r.json()['token']}"}
+    assert api_free.get("/plan", headers=admin).json()["plan"] == "pro"
+    assert api_free.get("/plan").json()["plan"] == "free"  # visiteur déconnecté = gratuit
 
     tok = c.post("/register", json={"email": "bob@example.org", "password": "motdepasse1", "display_name": "Bob"}).json()
     assert tok["user"]["plan"] == "free"

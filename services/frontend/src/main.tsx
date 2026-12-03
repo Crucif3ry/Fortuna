@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import { App } from "./App";
 import { SessionProvider } from "./session";
 import "@fontsource-variable/inter";
+import "@fontsource-variable/fraunces/full.css";
 import "./styles.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

@@ -3,8 +3,8 @@ import { Link } from "react-router-dom";
 import { api, type Insiders } from "../api";
 import { FlowBars } from "../components/charts";
 import { ProBadge, ProTeaser } from "../components/pro";
-import { Card, Empty, Loading, PersonCell, Segmented } from "../components/ui";
-import { COUNTRIES, COUNTRY_FLAG, countryLabel, fmtDate } from "../format";
+import { Card, Empty, Loading, PersonCell, Segmented, Tw } from "../components/ui";
+import { COUNTRIES, countryLabel, fmtDate } from "../format";
 import { orgLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
 
@@ -47,13 +47,13 @@ export function InsidersPage() {
             label={t("insiders.title")}
             value={days}
             onChange={setDays}
-            options={(["30", "90", "180"] as const).map((d) => ({ value: d, label: t("insiders.days", { n: d }) }))}
+            options={(["30", "90", "180"] as const).map((d) => ({ value: d, label: <Tw k="insiders.days" vars={{ n: d }} /> }))}
           />
           <select className="pill-select" value={country} onChange={(e) => setCountry(e.target.value)} aria-label={t("filter.country")}>
             <option value="ALL">{t("filter.all")}</option>
             {COUNTRIES.filter((c) => ["US", "DE", "ES", "FR"].includes(c)).map((c) => (
               <option key={c} value={c}>
-                {COUNTRY_FLAG[c]} {countryLabel(lang, c)}
+                {countryLabel(lang, c)}
               </option>
             ))}
           </select>

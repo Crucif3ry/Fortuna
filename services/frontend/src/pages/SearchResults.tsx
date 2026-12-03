@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type Holder, type PersonSummary, type SecurityHit } from "../api";
-import { Card, CategoryTag, CountryTag, Empty, Loading, PersonCell, Segmented } from "../components/ui";
+import { Card, CategoryTag, CountryTag, Empty, Loading, PersonCell, Segmented, Tw } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass } from "../format";
 import { orgLabel, roleLabel } from "../i18n";
 import { useSession } from "../session";
@@ -37,8 +37,8 @@ export function SearchResults() {
           value={mode}
           onChange={(m) => setParams({ q, mode: m })}
           options={[
-            { value: "personne", label: t("results.byName") },
-            { value: "action", label: t("results.byStock") },
+            { value: "personne", label: <Tw k="results.byName" /> },
+            { value: "action", label: <Tw k="results.byStock" /> },
           ]}
         />
       </div>

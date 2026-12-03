@@ -1,6 +1,6 @@
 import { Link, NavLink, Route, Routes } from "react-router-dom";
 import { SearchBox } from "./components/SearchBox";
-import { Avatar, Empty } from "./components/ui";
+import { Avatar, Empty, Tw } from "./components/ui";
 import { Login, Register, SettingsPage } from "./pages/Account";
 import { Home } from "./pages/Home";
 import { InsidersPage } from "./pages/Insiders";
@@ -44,34 +44,33 @@ function QuickPrefs() {
   );
 }
 
+/** Logo : mot-symbole « fortuna. » en minuscules, point doré. */
+export function Wordmark() {
+  return (
+    <span className="wordmark" aria-hidden="true">
+      fortuna<span className="wordmark-dot">.</span>
+    </span>
+  );
+}
+
 export function App() {
   const { user, t } = useSession();
   return (
     <div className="app">
       <header className="topbar">
         <div className="topbar-inner">
-          <Link to="/" className="brand" aria-label="Fortuna">
-            <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
-              <defs>
-                <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0" stopColor="var(--gold-1)" />
-                  <stop offset="1" stopColor="var(--gold-2)" />
-                </linearGradient>
-              </defs>
-              <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#g)" />
-              <path d="M9 22V10h13M9 16h9" stroke="var(--brand-ink)" strokeWidth="3" strokeLinecap="round" fill="none" />
-            </svg>
-            <span>Fortuna</span>
+          <Link to="/" className="brand" aria-label="fortuna.">
+            <Wordmark />
           </Link>
           <div className="topbar-search">
             <SearchBox />
           </div>
           <nav className="topnav">
             <NavLink to="/insiders" className="nav-link hide-sm">
-              {t("nav.insiders")}
+              <Tw k="nav.insiders" />
             </NavLink>
             <NavLink to="/tarifs" className="nav-link hide-sm">
-              {t("nav.pricing")}
+              <Tw k="nav.pricing" />
             </NavLink>
             <PlanToggle />
             <QuickPrefs />
@@ -86,10 +85,10 @@ export function App() {
                   ⚙
                 </NavLink>
                 <NavLink to="/connexion" className="btn btn-ghost">
-                  {t("nav.login")}
+                  <Tw k="nav.login" />
                 </NavLink>
                 <NavLink to="/inscription" className="btn btn-primary hide-sm">
-                  {t("nav.register")}
+                  <Tw k="nav.register" />
                 </NavLink>
               </>
             )}

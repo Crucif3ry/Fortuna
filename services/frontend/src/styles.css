@@ -151,6 +151,14 @@ img { max-width: 100%; }
 .topbar-inner { max-width: 1240px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: center; gap: 18px; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 750; font-size: 1.12rem; color: var(--on-navy); letter-spacing: 0.01em; }
 .brand:hover { text-decoration: none; }
+/* logo : Fraunces (auto-hébergée), axes optiques « doux » pour un mot-symbole élégant */
+.wordmark {
+  font-family: "Fraunces Variable", "Iowan Old Style", Georgia, serif;
+  font-size: 1.75rem; font-weight: 560; line-height: 1; letter-spacing: -0.025em;
+  font-variation-settings: "opsz" 96, "SOFT" 100, "WONK" 0;
+  color: var(--on-navy); padding-bottom: 3px;
+}
+.wordmark-dot { color: var(--gold-1); margin-left: 0.02em; }
 .topbar-search { flex: 1; max-width: 560px; }
 .topbar .search input { background: rgb(255 255 255 / 7%); border-color: rgb(255 255 255 / 10%); color: var(--on-navy); }
 .topbar .search input::placeholder { color: var(--on-navy-2); }
@@ -453,7 +461,8 @@ img { max-width: 100%; }
 .plan-price { font-size: 2.2rem; font-weight: 780; font-variant-numeric: tabular-nums; }
 .plan-features { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 9px; flex: 1; }
 .plan-features li { display: flex; gap: 9px; font-size: 0.93rem; }
-.plan-features li span { color: var(--pos); font-weight: 800; width: 1.2em; flex: none; }
+.plan-features li > span[aria-hidden] { color: var(--pos); font-weight: 800; width: 1.2em; flex: none; }
+.plan-features li > .tw { flex: 1; min-width: 0; }
 .plan-features li.off { color: var(--text-2); }
 .current-badge { cursor: default; }
 .center { text-align: center; }
@@ -487,3 +496,31 @@ tr.revoked td { opacity: 0.55; }
 
 /* montant estimé (quantité x cours de clôture) */
 .est { font-style: italic; color: var(--text-2, inherit); cursor: help; }
+
+/* drapeaux SVG (components/Flag.tsx) */
+.flag { display: inline-block; vertical-align: -0.12em; border-radius: 2px; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.25); flex: none; }
+.flags { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+
+/* tarifs : bascule mensuel / annuel */
+.billing-toggle { display: inline-flex; gap: 4px; padding: 4px; margin-top: 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
+.billing-toggle button { border: 0; background: none; padding: 7px 16px; border-radius: 999px; font: inherit; font-weight: 600; color: var(--text-2); cursor: pointer; min-width: 112px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.billing-toggle button.on { background: var(--navy-2); color: #fff; }
+.save-pill { font-size: 0.7rem; font-weight: 700; padding: 2px 6px; border-radius: 999px; background: var(--gold-1); color: #3a2a00; }
+.plan-note { margin: -4px 0 10px; min-height: 2.6em; }
+
+/* libellés à largeur stable FR/EN (components/ui.tsx : Both, Tw) */
+.tw { display: inline-grid; justify-items: center; }
+.tw > * { grid-area: 1 / 1; white-space: nowrap; }
+.tw-alt { visibility: hidden; }
+th .tw, .tag .tw, .tx-badge .tw { justify-items: start; }
+th.num .tw { justify-items: end; }
+.pill-btn { width: 44px; justify-content: center; text-align: center; }
+/* sous-titre d'identité sur une ligne : la hauteur des lignes ne dépend plus de la langue */
+.cell-person > .small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 300px; }
+/* version bloc : le texte passe à la ligne, la hauteur = celle de la traduction la plus longue */
+.tw-block { display: grid; justify-items: stretch; }
+.tw-block > * { white-space: normal; }
+.hero .tw-block, .pricing-head .tw-block { justify-items: center; }
+/* KPI : titre réservé sur 2 lignes, sous-titre sur une ligne -> même hauteur en FR et en EN */
+.kpi-label { height: 2.5em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.kpi-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

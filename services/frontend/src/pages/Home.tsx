@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type Country, type Favorite, type FeedItem, type Overview, type PersonSummary } from "../api";
+import { Flag } from "../components/Flag";
 import { SearchBox } from "../components/SearchBox";
-import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Loading, Pager, PersonCell, Segmented, TxBadge } from "../components/ui";
-import { COUNTRIES, COUNTRY_FLAG, countryLabel, fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
+import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Loading, Pager, PersonCell, Segmented, TxBadge, Both, Tw } from "../components/ui";
+import { COUNTRIES, countryLabel, fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { orgLabel, roleLabel } from "../i18n";
 import { useSession } from "../session";
 
@@ -87,26 +88,42 @@ export function Home() {
       <section className="hero">
         <div className="hero-inner">
           <p className="eyebrow">Fortuna · Insider & political disclosures</p>
-          <h1>{t("home.title")}</h1>
-          <p className="hero-sub">{t("home.subtitle")}</p>
+          <h1>
+            <Tw k="home.title" block />
+          </h1>
+          <p className="hero-sub">
+            <Tw k="home.subtitle" block />
+          </p>
           <SearchBox large autoFocus />
           {overview && (
             <dl className="hero-stats">
               <div>
-                <dt>{t("home.people")}</dt>
+                <dt>
+                  <Tw k="home.people" block />
+                </dt>
                 <dd>{fmtNumber(lang, overview.totals.persons)}</dd>
               </div>
               <div>
-                <dt>{t("kpi.declaredTx")}</dt>
+                <dt>
+                  <Tw k="kpi.declaredTx" block />
+                </dt>
                 <dd>{fmtNumber(lang, overview.totals.transactions)}</dd>
               </div>
               <div>
-                <dt>{t("person.snapshots")}</dt>
+                <dt>
+                  <Tw k="person.snapshots" block />
+                </dt>
                 <dd>{fmtNumber(lang, overview.totals.holdings)}</dd>
               </div>
               <div>
-                <dt>{t("filter.country")}</dt>
-                <dd>{COUNTRIES.map((c) => COUNTRY_FLAG[c]).join(" ")}</dd>
+                <dt>
+                  <Tw k="filter.country" block />
+                </dt>
+                <dd className="flags">
+                  {COUNTRIES.map((c) => (
+                    <Flag key={c} country={c} size={14} />
+                  ))}
+                </dd>
               </div>
             </dl>
           )}
@@ -121,7 +138,7 @@ export function Home() {
                 <Avatar url={f.photo_url} name={f.full_name} />
                 <span className="fav-body">
                   <span className="fav-name">
-                    {COUNTRY_FLAG[f.country]} {f.full_name}
+                    <Flag country={f.country} title={false} /> {f.full_name}
                   </span>
                   <span className="muted small">{orgLabel(lang, f.organization) || roleLabel(lang, f.role)}</span>
                   <span className="fav-figs">
@@ -146,7 +163,13 @@ export function Home() {
               className={`chip ${country === c ? "on" : ""}`}
               onClick={() => setCountry(c)}
             >
-              {c === "ALL" ? t("filter.all") : `${COUNTRY_FLAG[c]} ${countryLabel(lang, c)}`}
+              {c === "ALL" ? (
+                <Tw k="filter.all" />
+              ) : (
+                <>
+                  <Flag country={c} title={false} /> <Both render={(l) => countryLabel(l, c)} />
+                </>
+              )}
               {c !== "ALL" && overview && <span className="chip-count">{byCountry(c)}</span>}
             </button>
           ))}
@@ -157,10 +180,10 @@ export function Home() {
             value={category}
             onChange={setCategory}
             options={[
-              { value: "ALL", label: t("filter.all") },
-              { value: "politician", label: t("filter.politicians") },
-              { value: "investor", label: t("filter.investors") },
-              { value: "executive", label: t("filter.executives") },
+              { value: "ALL", label: <Tw k="filter.all" /> },
+              { value: "politician", label: <Tw k="filter.politicians" /> },
+              { value: "investor", label: <Tw k="filter.investors" /> },
+              { value: "executive", label: <Tw k="filter.executives" /> },
             ]}
           />
           <Segmented<SortF>
@@ -168,17 +191,17 @@ export function Home() {
             value={sort}
             onChange={setSort}
             options={[
-              { value: "value", label: t("sort.value") },
-              { value: "volume", label: t("sort.volume") },
-              { value: "perf", label: t("sort.perf") },
-              { value: "activity", label: t("sort.activity") },
+              { value: "value", label: <Tw k="sort.value" /> },
+              { value: "volume", label: <Tw k="sort.volume" /> },
+              { value: "perf", label: <Tw k="sort.perf" /> },
+              { value: "activity", label: <Tw k="sort.activity" /> },
             ]}
           />
           <Segmented<PeriodF>
             label={t("period.label")}
             value={period}
             onChange={setPeriod}
-            options={(["1m", "1y", "5y", "total"] as const).map((v) => ({ value: v, label: t(`period.${v}`) }))}
+            options={(["1m", "1y", "5y", "total"] as const).map((v) => ({ value: v, label: <Tw k={`period.${v}`} /> }))}
           />
         </div>
       </div>
@@ -201,10 +224,13 @@ export function Home() {
                       <th>{t("col.name")}</th>
                       <th className="hide-sm">{t("col.category")}</th>
                       <th className="num">
-                        {t("col.value")} / {t("col.flow")}
+                        <Tw k="col.value" /> / <Tw k="col.flow" />
                       </th>
                       <th className="num">
-                        {t("col.perf")} <span className="muted small">{t(`period.${period}`)}</span>
+                        <Tw k="col.perf" />{" "}
+                        <span className="muted small">
+                          <Tw k={`period.${period}`} />
+                        </span>
                       </th>
                       <th className="num hide-sm">{t("col.lastActivity")}</th>
                     </tr>
@@ -270,7 +296,7 @@ export function Home() {
                       </span>
                     </div>
                     <div className="feed-bottom muted small">
-                      {COUNTRY_FLAG[f.country]} <Link to={`/personne/${f.slug}`}>{f.full_name}</Link> · {fmtDate(lang, f.tx_date)} ·{" "}
+                      <Flag country={f.country} size={12} /> <Link to={`/personne/${f.slug}`}>{f.full_name}</Link> · {fmtDate(lang, f.tx_date)} ·{" "}
                       {SOURCE_LABEL[f.source] ?? f.source}
                     </div>
                   </div>

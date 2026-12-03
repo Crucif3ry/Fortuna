@@ -12,7 +12,7 @@ import {
 } from "../api";
 import { ActivityChart, FlowBars, PerformanceChart, PortfolioPie, SectorBars } from "../components/charts";
 import { AlertButton, ExportMenu, LockedRows, ProBadge, ProTeaser } from "../components/pro";
-import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, TxBadge } from "../components/ui";
+import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, TxBadge, Tw } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { orgLabel, roleLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
@@ -138,7 +138,7 @@ export function PersonPage() {
           <ExportMenu slug={person.slug} />
           {user ? (
             <button className={`btn ${isFav ? "btn-ghost" : "btn-primary"}`} onClick={() => toggleFavorite(person.slug)}>
-              {isFav ? t("person.following") : t("person.follow")}
+              <Tw k={isFav ? "person.following" : "person.follow"} />
             </button>
           ) : (
             <Link to="/connexion" className="btn btn-ghost">
@@ -289,9 +289,9 @@ export function PersonPage() {
               value={sortKey}
               onChange={setSortKey}
               options={[
-                { value: "value_usd", label: t("pos.byValue") },
-                { value: "perf_pct", label: t("pos.byPerf") },
-                { value: "name", label: t("pos.az") },
+                { value: "value_usd", label: <Tw k="pos.byValue" /> },
+                { value: "perf_pct", label: <Tw k="pos.byPerf" /> },
+                { value: "name", label: <Tw k="pos.az" /> },
               ]}
             />
           }
@@ -348,7 +348,7 @@ export function PersonPage() {
               {showAll ? t("person.showLess") : t("person.showAll", { n: shown.length })}
             </button>
           )}
-          <p className="muted small note">{t("person.estimates")}</p>
+          <p className="muted small note"><Tw k="person.estimates" block /></p>
           {person.has_floor_values && <p className="muted small note">{t("person.floorNote")}</p>}
         </Card>
       )}
@@ -362,9 +362,9 @@ export function PersonPage() {
             value={txFilter}
             onChange={setTxFilter}
             options={[
-              { value: "ALL", label: t("tx.all") },
-              { value: "BUY", label: t("tx.buys") },
-              { value: "SELL", label: t("tx.sells") },
+              { value: "ALL", label: <Tw k="tx.all" /> },
+              { value: "BUY", label: <Tw k="tx.buys" /> },
+              { value: "SELL", label: <Tw k="tx.sells" /> },
             ]}
           />
         }

@@ -77,10 +77,12 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   `/insiders` (Form 4 / BaFin / CNMV / AMF par secteur + consensus = ≥ 2 dirigeants acheteurs sans vente nette),
   alertes `/auth/alerts` (e-mail SMTP, webhook Discord restreint à discord.com + test, SMS Twilio ; envoi par
   `market/alerts.py` toutes les `ALERTS_EVERY_MINUTES`), console développeur `/auth/api-keys` (clé montrée une fois).
+- Tarifs (`pages/Pricing.tsx::PRO_PRICE_EUR`) : Pro **5 € / mois sans engagement ou 30 € / an**, affichés en euros (devise de
+  facturation) avec l'équivalent indicatif dans la devise de l'utilisateur.
 - `BILLING_MODE=simulation` : `PUT /auth/plan` bascule librement (toggle Free/Pro de l'en-tête). Brancher un vrai
   paiement = mettre à jour `users.plan` depuis le webhook du prestataire et passer `BILLING_MODE` à autre chose.
 - Compte de démo `admin` / `admin` (Pro, `is_admin`) créé au démarrage d'auth si `DEMO_ADMIN=true` (défaut du
-  compose) : **`DEMO_ADMIN=false` en production**. La connexion accepte l'e-mail ou l'identifiant (`users.username`).
+  compose), remis en Pro à chaque connexion (le toggle peut le basculer en gratuit pendant la démo) : **`DEMO_ADMIN=false` en production**. La connexion accepte l'e-mail ou l'identifiant (`users.username`).
 
 ## Sources (gratuites, publiques, officielles)
 
@@ -159,7 +161,11 @@ npm run typecheck
   (conversion vers la devise de l'utilisateur, jamais d'affichage en devise d'origine) ; textes via
   `useSession().t("clé")` (clés dans `i18n.ts`, FR et EN obligatoires — le typage l'impose) ; secteurs, rôles et
   organisations produits en français côté serveur sont traduits à l'affichage (`sectorLabel`, `roleLabel`,
-  `orgLabel`). Profils `activity` (seulement des opérations) : KPI de flux + graphique mensuel achats/ventes. Graphiques : palette catégorielle
+  `orgLabel`). **Pas de décalage au changement de langue** : libellés de l'en-tête, boutons, filtres, onglets, badges via
+  `<Tw k="clé" />` (FR et EN superposés, la plus longue fixe la largeur ; `block` pour un paragraphe), `<Both render={(l) => …} />`
+  pour un libellé calculé. Drapeaux : composant SVG `<Flag country=… />` (jamais d'emoji : Windows ne les affiche pas ;
+  dans un `<option>` libellé seul). Logo : mot-symbole « fortuna. » (`Wordmark`, police Fraunces auto-hébergée).
+  Profils `activity` (seulement des opérations) : KPI de flux + graphique mensuel achats/ventes. Graphiques : palette catégorielle
   `--series-1..8` dans l'ordre (validée daltonisme), au-delà de 8 → « Autres » ; type d'opération toujours
   icône + libellé, jamais la couleur seule. Thèmes clair/sombre via `data-theme` sur `<html>`.
 - Fonction Pro : dépendance `require_pro` (api et auth) côté serveur, jamais un simple masquage UI ; côté UI

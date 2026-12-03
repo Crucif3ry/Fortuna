@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, type AlertConfig, type Plan } from "../api";
 import { useSession } from "../session";
+import { Tw } from "./ui";
 
 export function ProBadge() {
   return <span className="pro-badge">PRO</span>;
@@ -37,7 +38,7 @@ export function PlanToggle() {
           disabled={busy}
           onClick={() => choose(p)}
         >
-          {p === "pro" ? "Pro" : t("plan.free")}
+          {p === "pro" ? "Pro" : <Tw k="plan.free" />}
         </button>
       ))}
     </div>
@@ -112,13 +113,13 @@ export function ExportMenu({ slug }: { slug: string }) {
   if (!isPro)
     return (
       <Link to="/tarifs" className="btn btn-ghost" title={t("pro.feature")}>
-        🔒 {t("export.csv")}
+        🔒 <Tw k="export.csv" />
       </Link>
     );
   return (
     <div className="menu">
       <button type="button" className="btn btn-ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-        ⬇ {t("export.csv")}
+        ⬇ <Tw k="export.csv" />
       </button>
       {open && (
         <div className="menu-pop" role="menu">
@@ -168,7 +169,7 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
   if (!isPro)
     return (
       <Link to="/tarifs" className="btn btn-ghost" title={t("alerts.teaser")}>
-        🔒 🔔 {t("alerts.button")}
+        🔒 🔔 <Tw k="alerts.button" />
       </Link>
     );
 
@@ -185,7 +186,7 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
   return (
     <>
       <button type="button" className={`btn ${exists ? "btn-gold" : "btn-ghost"}`} onClick={() => setOpen(true)}>
-        🔔 {exists ? t("alerts.active") : t("alerts.button")}
+        🔔 <Tw k={exists ? "alerts.active" : "alerts.button"} />
       </button>
       {open && (
         <div className="modal-backdrop" onClick={() => setOpen(false)}>

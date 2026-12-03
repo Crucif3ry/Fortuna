@@ -145,10 +145,14 @@ def _public_user(u: dict) -> dict:
     return {k: u.get(k) for k in ("id", "email", "display_name", "plan", "username", "is_admin")}
 
 
+def _demo_admin() -> bool:
+    return os.environ.get("DEMO_ADMIN", "false").lower() == "true"
+
+
 @app.on_event("startup")
 def seed_demo_admin() -> None:
     """Compte de démonstration admin / admin (plan Pro) si DEMO_ADMIN=true. À désactiver en production."""
-    if os.environ.get("DEMO_ADMIN", "false").lower() != "true":
+    if not _demo_admin():
         return
     pwd = os.environ.get("DEMO_ADMIN_PASSWORD", "admin")
     try:
@@ -210,6 +214,10 @@ def login(body: LoginIn, request: Request, conn: Connection = Depends(db)):
     if hasher.check_needs_rehash(u["password_hash"]):
         conn.execute(text("UPDATE users SET password_hash=:h WHERE id=:id"), {"h": hasher.hash(body.password), "id": u["id"]})
     conn.execute(text("UPDATE users SET last_login_at=now() WHERE id=:id"), {"id": u["id"]})
+    if u["is_admin"] and _demo_admin() and u["plan"] != "pro":
+        # compte de démonstration : chaque connexion repart en Pro (le toggle a pu le basculer en gratuit)
+        conn.execute(text("UPDATE users SET plan='pro', plan_since=now() WHERE id=:id"), {"id": u["id"]})
+        u = {**u, "plan": "pro"}
     return {"token": make_token(u["id"]), "user": _public_user(u), "settings": _settings(conn, u["id"])}
 
 

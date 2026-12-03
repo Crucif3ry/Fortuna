@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, type AlertRow, type ApiKey, type UserSettings } from "../api";
 import { PlanToggle, ProBadge } from "../components/pro";
 import { Avatar, Card, Empty } from "../components/ui";
-import { COUNTRIES, COUNTRY_FLAG, countryLabel, fmtDate } from "../format";
+import { COUNTRIES, countryLabel, fmtDate } from "../format";
 import { CURRENCIES, useSession } from "../session";
 
 const CURRENCY_NAMES: Record<string, { fr: string; en: string }> = {
@@ -203,7 +203,7 @@ export function SettingsPage() {
                 <option value="ALL">{lang === "fr" ? "Tous" : "All"}</option>
                 {COUNTRIES.map((c) => (
                   <option key={c} value={c}>
-                    {COUNTRY_FLAG[c]} {countryLabel(lang, c)}
+                    {countryLabel(lang, c)}
                   </option>
                 ))}
               </select>
