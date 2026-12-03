@@ -82,6 +82,21 @@ export function PersonPage() {
   const best = positions?.filter((p) => p.perf_pct !== null).sort((a, b) => (b.perf_pct ?? 0) - (a.perf_pct ?? 0))[0];
   const traded = activity?.n_traded ?? 0;
 
+  const periodKpi = (
+    <Kpi
+      label={`${t("kpi.periodPerf")} · ${t("period.1y")}`}
+      value={<span title={t("kpi.periodHelp", { c: Math.round(person.perf_coverage_pct ?? 0) })}>{fmtPct(lang, person.perf_1y)}</span>}
+      tone={perfClass(person.perf_1y)}
+      sub={
+        <>
+          {t("period.1m")} <span className={perfClass(person.perf_1m)}>{fmtPct(lang, person.perf_1m)}</span> · {t("period.5y")}{" "}
+          <span className={perfClass(person.perf_5y)}>{fmtPct(lang, person.perf_5y)}</span>
+        </>
+      }
+    />
+  );
+  const hasPeriodPerf = person.perf_1m !== null || person.perf_1y !== null || person.perf_5y !== null;
+
   const flowKpis = (
     <>
       <Kpi
@@ -136,6 +151,7 @@ export function PersonPage() {
       {isActivity ? (
         <div className="kpis">
           {flowKpis}
+          {hasPeriodPerf && periodKpi}
           <Kpi label={t("kpi.tradedStocks")} value={fmtNumber(lang, traded)} sub={t("kpi.since", { d: fmtDate(lang, person.first_activity) })} />
           <Kpi label={t("kpi.declaredTx")} value={fmtNumber(lang, person.n_transactions)} sub={t("kpi.lastActivity", { d: fmtDate(lang, person.last_activity) })} />
         </div>
@@ -157,6 +173,7 @@ export function PersonPage() {
             tone={perfClass(person.perf_pct)}
             sub={person.total_cost_usd ? t("kpi.estCost", { v: money(person.total_cost_usd, true) }) : t("kpi.unknownCost")}
           />
+          {periodKpi}
           <Kpi
             label={t("kpi.unrealized")}
             value={money(person.unrealized_usd, true)}

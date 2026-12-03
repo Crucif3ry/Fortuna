@@ -516,3 +516,29 @@ def test_auth_pro_features(pipeline, api_free, monkeypatch):
     # retour au gratuit : les alertes cessent (dispatch ne traite que les comptes Pro)
     assert c.put("/plan", json={"plan": "free"}, headers=h).json()["plan"] == "free"
     assert api_free.get("/insiders", headers=h).status_code == 402
+
+
+def test_period_perf_sort_and_estimated_amount(api):
+    """Tri par performance 1 mois / 1 an / 5 ans et montant estimé des opérations sans prix (exercice, don…)."""
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+
+    for key in ("perf_1m", "perf_1y", "perf_5y"):
+        r = api.get("/persons", params={"sort": key})
+        assert r.status_code == 200, key
+        vals = [p[key] for p in r.json()["items"] if p[key] is not None]
+        assert vals == sorted(vals, reverse=True)
+    with transaction() as c:
+        pid, sid = c.execute(text("""SELECT p.id, s.id FROM persons p, securities s
+                                     WHERE p.slug = 'test-investor' AND s.market_symbol = 'AAPL'""")).first()
+        c.execute(text("INSERT INTO prices (security_id, date, close) VALUES (:s, current_date - 2, 100) ON CONFLICT DO NOTHING"),
+                  {"s": sid})
+        c.execute(text("""INSERT INTO transactions (person_id, security_id, source, source_ref, tx_date, tx_type,
+                                                    asset_description, shares, currency)
+                          VALUES (:p, :s, 'sec_form4', 'est-test', current_date - 1, 'GIFT', 'est-test', 10, 'USD')"""),
+                     {"p": pid, "s": sid})
+        close = c.execute(text("SELECT close::float FROM prices WHERE security_id=:s AND date <= current_date - 1 "
+                               "ORDER BY date DESC LIMIT 1"), {"s": sid}).scalar_one()
+    items = api.get("/persons/test-investor/transactions").json()["items"]
+    gift = next(t for t in items if t["asset_description"] == "est-test")
+    assert gift["amount"] is None and gift["amount_est"] == pytest.approx(10 * close)

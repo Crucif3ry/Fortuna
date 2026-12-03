@@ -27,6 +27,8 @@ common         services/common     package partagé fortuna_common (config, DB, 
 frontend       services/frontend   React 18 + Vite + TS + Recharts (servi par gateway)
 ```
 
+Plan détaillé (diagrammes services, JWT / clés API, barrières Free/Pro, flux) : `docs/ARCHITECTURE.md`.
+
 Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `market` surveille
 `ingest_runs` (toutes les `WATCH_MINUTES`) et recalcule dès qu'un collecteur a inséré des lignes.
 
@@ -54,6 +56,13 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   coût moyen pondéré ;
   quantité STOCK Act = milieu de fourchette ÷ cours du jour ; Form 4 : `shares_after` fait foi.
 - Quantités ramenées à la base actuelle via `splits`. La photo prime sur les transactions pour un même titre.
+- **Performance par période** (`period_returns`) : `person_stats.perf_1m/perf_1y/perf_5y` = portefeuille actuel à poids
+  d'aujourd'hui, cours d'il y a 1 mois / 1 an / 5 ans → dernier cours (devise de cotation) ; `None` si < 50 % de la valeur
+  a un historique (`perf_coverage_pct` = couverture 1 an). Historique 5 ans rattrapé une fois par titre détenu
+  (`jobs.backfill_prices`, `securities.price_backfill_at`). Tri `GET /persons?sort=perf_1m|perf_1y|perf_5y`.
+- **Montant estimé** : opération sans montant ni prix (Form 4 exercice/don/attribution, ventes sans prix) →
+  quantité × cours de clôture du jour (`amount_est` + `est_currency` dans les listes d'opérations, affiché « ≈ » par
+  `<Amount>`) ; le même repli est dans `TX_USD` (volumes, mensuel, secteurs, Insiders).
 
 ### Offre Free / Pro (`fortuna_common/access.py`)
 - Plan dans `users.plan` (free | pro). L'API identifie le visiteur par `Authorization: Bearer` (même `JWT_SECRET`

@@ -131,3 +131,27 @@ def test_floor_values_are_flagged():
     (p,) = compute_positions(hs, [], b)
     assert p.is_floor and p.value_usd == pytest.approx(70000 * 1.3 * 1.2)
     assert summarize([p])["has_floor_values"]
+
+
+def test_period_returns_weighted_by_current_value_and_coverage():
+    from market.analytics import Position, period_returns
+
+    today = date(2026, 12, 1)
+    b = book(prices={
+        # titre 1 : 100 il y a 1 an, 150 il y a 1 mois, 200 aujourd'hui ; historique depuis 6 ans
+        1: [(date(2020, 1, 1), 50.0), (date(2025, 12, 1), 100.0), (date(2026, 11, 1), 150.0), (today, 200.0)],
+        # titre 2 : coté depuis 2 mois seulement -> exclu du calcul 1 an et 5 ans
+        2: [(date(2026, 10, 1), 10.0), (date(2026, 11, 1), 10.0), (today, 11.0)],
+    })
+    pos = [
+        Position(1, 10, 1000, 3000, 200, 0, "transactions", today, None),
+        Position(2, 100, 1000, 1000, 11, 0, "transactions", today, None),
+    ]
+    r = period_returns(pos, b, today)
+    # 1 mois : (3000 * 200/150 + 1000 * 11/10) / 4000 - 1
+    assert r["perf_1m"] == pytest.approx(((3000 * 200 / 150 + 1000 * 1.1) / 4000 - 1) * 100)
+    assert r["perf_1y"] == pytest.approx(100.0)  # seul le titre 1 (75 % de la valeur) : 100 -> 200
+    assert r["coverage_1y"] == pytest.approx(75.0)
+    assert r["perf_5y"] == pytest.approx(300.0)  # 50 -> 200
+    # couverture insuffisante -> pas de chiffre
+    assert period_returns(pos, b, today, min_coverage=80)["perf_1y"] is None

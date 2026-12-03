@@ -1,0 +1,198 @@
+# Architecture de Fortuna
+
+Fortuna est un ensemble de microservices Docker. Ils ne s'appellent **jamais** entre eux en HTTP :
+ils communiquent **uniquement par PostgreSQL**. Le navigateur ne connaît qu'un seul point d'entrée,
+la passerelle nginx (port 8080).
+
+## 1. Vue d'ensemble
+
+```mermaid
+flowchart LR
+    subgraph Internet["Sources officielles (publiques, gratuites)"]
+        SEC["SEC EDGAR<br/>13F · Form 4"]
+        STOCK["House Clerk · Senate eFD<br/>(STOCK Act)"]
+        OGE["OGE 278-T<br/>(Président, ministres)"]
+        EU["HATVP · UK Parliament<br/>BaFin · CNMV"]
+        MKT["OpenFIGI · BCE<br/>Yahoo / Stooq · Wikidata"]
+    end
+
+    Browser(["Navigateur<br/>React SPA"])
+    Dev(["Script / outil tiers<br/>X-API-Key"])
+
+    subgraph Docker["docker compose"]
+        GW["gateway :8080<br/>nginx + build React"]
+        API["api :8000<br/>FastAPI lecture seule"]
+        AUTH["auth :8001<br/>FastAPI comptes"]
+        CUS["collector-us"]
+        CSEC["collector-sec"]
+        CEU["collector-eu"]
+        MARKET["market<br/>enrichissement · cours · calcul<br/>photos · alertes"]
+        MIG["migrate<br/>(one-shot)"]
+        DB[("PostgreSQL 16")]
+    end
+
+    Browser -- "/ (SPA)" --> GW
+    Browser -- "/api/*" --> GW
+    Browser -- "/auth/*" --> GW
+    Dev -- "/api/*" --> GW
+    GW -- "/api/* → /*" --> API
+    GW -- "/auth/* → /*" --> AUTH
+
+    API -- "SELECT" --> DB
+    AUTH -- "users, réglages,<br/>alertes, clés API" --> DB
+    STOCK --> CUS
+    OGE --> CUS
+    SEC --> CSEC
+    EU --> CEU
+    CUS -- "transactions" --> DB
+    CSEC -- "holdings / transactions" --> DB
+    CEU -- "holdings / transactions" --> DB
+    MKT --> MARKET
+    MARKET <-- "ingest_runs → positions,<br/>person_stats, prices…" --> DB
+    MIG -- "db/migrations/*.sql" --> DB
+    MARKET -. "e-mail · Discord · SMS" .-> Notif(["Utilisateurs Pro"])
+```
+
+Version texte :
+
+```
+                         ┌──────────────── navigateur (SPA React) ───────────────┐
+                         │   JWT dans localStorage → Authorization: Bearer …     │
+                         └───────────────────────────┬───────────────────────────┘
+                                                     │ :8080
+                              ┌──────────────────────▼──────────────────────┐
+  script tiers ──X-API-Key──▶ │ gateway (nginx)                              │
+                              │  /api/*  ─────▶ api:8000   (préfixe retiré)  │
+                              │  /auth/* ─────▶ auth:8001  (login/register   │
+                              │                 limités à 10 req/min/IP)     │
+                              │  /*      ─────▶ index.html (SPA)             │
+                              └───────┬───────────────────────┬─────────────┘
+                                      │                       │
+                         ┌────────────▼───────┐    ┌──────────▼─────────┐
+                         │ api (lecture seule)│    │ auth               │
+                         │ vérifie JWT ou clé │    │ argon2, émet JWT   │
+                         │ → plan Free/Pro    │    │ plan, alertes, clés│
+                         └────────────┬───────┘    └──────────┬─────────┘
+                                      │      SQL uniquement   │
+  ┌─────────────┐  ┌──────────────┐  ┌▼──────────────────────▼┐  ┌────────────────────────┐
+  │collector-us │  │collector-sec │  │      PostgreSQL 16     │  │ market                 │
+  │House·Senate │─▶│13F · Form 4  │─▶│ persons · securities   │◀▶│ BCE · OpenFIGI · cours │
+  │OGE          │  │              │  │ transactions · holdings│  │ analytics → positions, │
+  └─────────────┘  └──────────────┘  │ positions · person_stats│ │ person_stats (perf 1m/ │
+  ┌─────────────┐                    │ users · api_keys · …   │  │ 1a/5a), photos, alertes│
+  │collector-eu │───────────────────▶│ ingest_runs            │  └────────────────────────┘
+  │HATVP·UK·DE·ES                    └────────────────────────┘
+  └─────────────┘
+```
+
+## 2. Services
+
+| Service | Image | Port interne | Rôle |
+|---|---|---|---|
+| `gateway` | nginx + build Vite | **8080** (exposé) | point d'entrée unique, sert la SPA, route `/api` et `/auth`, en-têtes de sécurité, limitation des tentatives de connexion |
+| `api` | `services/api` | 8000 | API publique **en lecture seule** : profils, positions, opérations, secteurs, recherche, détenteurs, flux, change ; fonctions Pro (export CSV, surperformance, Insiders) |
+| `auth` | `services/auth` | 8001 | inscription / connexion (argon2 + JWT HS256), réglages (devise, langue), suivis, plan Free/Pro, alertes, clés API |
+| `collector-us` | `services/collector` | — | `us_house`, `us_senate`, `us_oge` (STOCK Act, 278-T) |
+| `collector-sec` | `services/collector` | — | `sec_13f`, `sec_form4` (EDGAR, ≤ 10 req/s, User-Agent déclaré) |
+| `collector-eu` | `services/collector` | — | `fr_hatvp`, `uk_parliament`, `de_bafin`, `es_cnmv` |
+| `market` | `services/market` | — | ordonnanceur : change BCE, CUSIP/ISIN → ticker, secteurs, cours + rattrapage 5 ans, calcul, indices de référence, photos, envoi des alertes |
+| `migrate` | image market | — | applique `db/migrations/*.sql` (idempotents) puis s'arrête ; les autres services en dépendent |
+| `postgres` | postgres:16 | 5432 | unique point d'échange entre services |
+
+## 3. Authentification : JWT et clés API
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Navigateur
+    participant G as gateway (nginx)
+    participant A as auth
+    participant P as api
+    participant D as PostgreSQL
+
+    B->>G: POST /auth/login {identifiant ou e-mail, mot de passe}
+    Note over G: limit_req 10/min/IP
+    G->>A: POST /login
+    A->>D: SELECT users (argon2.verify)
+    A-->>B: {token: JWT HS256 {sub: user_id, iat, exp}}
+    Note over B: token stocké côté client
+
+    B->>G: GET /api/persons/elon-musk/transactions<br/>Authorization: Bearer JWT
+    G->>P: GET /persons/elon-musk/transactions
+    Note over P: jwt.decode(JWT_SECRET partagé)<br/>→ user_id → users.plan
+    P->>D: SELECT … (coupure 30 j si Free)
+    P-->>B: {items, locked, history_days}
+
+    B->>G: PUT /auth/plan {plan: pro}  (BILLING_MODE=simulation)
+    G->>A: PUT /plan
+    A->>D: UPDATE users SET plan='pro'
+```
+
+- **Un seul secret partagé** `JWT_SECRET` (≥ 32 caractères) : `auth` signe, `api` vérifie. Aucun appel
+  réseau entre les deux.
+- **Clé API** (`X-API-Key: ftn_…`) : créée dans la console développeur (`POST /auth/api-keys`, Pro seulement,
+  5 actives max). Elle n'est montrée qu'une fois, puis seule son empreinte **SHA-256** est stockée (`api_keys.key_hash`).
+  `api` la résout en `Viewer(plan, via="api_key")`.
+- **Visiteur** = `fortuna_common.access.resolve_viewer` : Bearer valide → plan de l'utilisateur ; clé valide et non
+  révoquée → Pro ; sinon (anonyme, jeton expiré ou invalide) → **Free**.
+
+## 4. Free / Pro : où sont les barrières
+
+```mermaid
+flowchart TD
+    R["Requête /api/*"] --> V{"resolve_viewer"}
+    V -- "Bearer JWT (plan=pro)" --> PRO["Viewer pro"]
+    V -- "X-API-Key valide" --> PRO
+    V -- "anonyme / free / jeton invalide" --> FREE["Viewer free"]
+
+    FREE --> H["history_cutoff = aujourd'hui − 30 j<br/>lignes plus anciennes jamais envoyées,<br/>seul leur nombre <code>locked</code>"]
+    FREE --> L["positions : 10 premières lignes,<br/>reste agrégé <code>locked_value_usd</code>"]
+    FREE --> X["export.csv · performance · insiders<br/>→ HTTP 402 {code: pro_required}"]
+    PRO --> ALL["historique complet, toutes les lignes,<br/>export CSV, surperformance vs indice, Insiders"]
+```
+
+Côté `auth`, la même dépendance `require_pro` protège alertes et clés API. L'interface ne fait que refléter ces
+réponses (lignes floutées factices, `ProTeaser`) : aucune donnée Pro n'est envoyée à un visiteur gratuit.
+
+## 5. Flux de données
+
+```mermaid
+flowchart LR
+    C["Collecteur<br/>télécharge → parse"] -->|"upsert_person · insert_transaction<br/>insert_holding · mark_ingested"| DB[(PostgreSQL)]
+    C -->|"ingest_runs (n lignes)"| DB
+    DB -->|"surveillé toutes les WATCH_MINUTES"| M["market pipeline"]
+    M --> FX["1. change BCE (Yahoo en secours)"]
+    FX --> EN["2. OpenFIGI CUSIP/ISIN → ticker,<br/>noms → index SEC, secteur SIC"]
+    EN --> PR["3. cours + splits (Yahoo, Stooq),<br/>rattrapage d'historique 5 ans"]
+    PR --> AN["4. analytics.py (fonctions pures)"]
+    AN -->|"positions · person_stats<br/>(valeur, perf, flux, perf 1m/1a/5a)"| DB
+    AN --> BM["5. indices de référence<br/>(benchmark_prices)"]
+    DB --> API["api → SPA"]
+```
+
+- **Idempotence** : `ingested_documents` + `UNIQUE(source, source_ref[, line_no])` ; un document en erreur est marqué
+  `error` sans bloquer la collecte.
+- **Calcul** (`market/analytics.py`) : photos de portefeuille (13F, HATVP, UK) ou rejeu des opérations au coût moyen
+  pondéré (STOCK Act, Form 4, BaFin, CNMV) ; tout converti en **USD**, la SPA convertit dans la devise de l'utilisateur
+  (`/api/fx`).
+- **Performance par période** (`period_returns`) : portefeuille actuel, poids d'aujourd'hui, rendement de chaque ligne
+  entre le cours d'il y a 1 mois / 1 an / 5 ans et le dernier cours ; non calculée si moins de 50 % de la valeur a un
+  historique. Triable : `GET /api/persons?sort=perf_1m|perf_1y|perf_5y`.
+- **Montant estimé** : une opération sans montant ni prix (exercice, don, attribution…) est valorisée à
+  quantité × cours de clôture du jour (`amount_est`, affiché « ≈ »).
+
+## 6. Tâches planifiées de `market`
+
+| Tâche | Fréquence | Effet |
+|---|---|---|
+| `pipeline` | cron (`PRICES_CRON`, 22 h 30 UTC en semaine) + dès qu'un collecteur insère (`WATCH_MINUTES`) | change, enrichissement, cours, rattrapage 5 ans, calcul, indices |
+| `photos_job` | démarrage puis `PHOTOS_EVERY_MINUTES` (30) | portraits officiels / Wikidata → vignette 320 px dans `person_photos`, servie par `/api/persons/{slug}/photo` (le navigateur ne contacte jamais l'hôte d'origine) ; sans portrait : initiales |
+| `alerts.dispatch` | `ALERTS_EVERY_MINUTES` (5) | nouvelles opérations des personnes suivies → e-mail (SMTP), webhook Discord (hôte discord.com uniquement), SMS (Twilio) ; journal `alert_deliveries` |
+
+## 7. Sécurité, en bref
+
+- Mots de passe **argon2** ; JWT HS256 avec expiration (`JWT_TTL_HOURS`) ; `JWT_SECRET` obligatoire.
+- Tentatives de connexion limitées dans nginx (10/min/IP) et en mémoire dans `auth`.
+- SQL paramétré (`text()` + paramètres nommés) ; export CSV neutralisé contre l'injection de formules.
+- Webhooks restreints à `discord.com` / `discordapp.com` (pas de SSRF vers le réseau interne).
+- `DEMO_ADMIN=false` et un vrai `BILLING_MODE` en production.

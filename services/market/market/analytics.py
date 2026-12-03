@@ -13,7 +13,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 HOLDING_SOURCES = {"sec_13f", "fr_hatvp", "uk_parliament"}
 ACQUIRE = {"BUY", "GRANT", "EXERCISE"}
@@ -279,6 +279,43 @@ def activity_stats(txs: list[Tx], book: PriceBook) -> dict:
         out[f"{side}_volume_usd"] += tx_amount_usd(t, book) or 0.0
         if out["first_activity"] is None or t.tx_date < out["first_activity"]:
             out["first_activity"] = t.tx_date
+    return out
+
+
+PERIODS = {"1m": 30, "1y": 365, "5y": 1826}
+
+
+def period_returns(positions: list[Position], book: PriceBook, today: date, min_coverage: float = 50.0) -> dict:
+    """Performance du portefeuille ACTUEL sur 1 mois / 1 an / 5 ans (achat-conservation, poids d'aujourd'hui).
+
+    Chaque ligne cotée contribue au prorata de sa valeur actuelle : rendement = sum(w * P_fin / P_debut) / sum(w) - 1,
+    en devise de cotation (comme un indice). Une ligne sans cours au début de la période est ignorée ; si les lignes
+    retenues pèsent moins de `min_coverage` % de la valeur, la performance de la période n'est pas calculée (None).
+    `coverage_1y` : part couverte sur 1 an (affichée comme indice de confiance)."""
+    held = [p for p in positions if p.value_usd > 0]
+    total = sum(p.value_usd for p in held)
+    out: dict = {f"perf_{k}": None for k in PERIODS} | {"coverage_1y": 0.0}
+    if not total:
+        return out
+    for key, days in PERIODS.items():
+        start = today - timedelta(days=days)
+        num = covered = 0.0
+        for p in held:
+            if p.is_floor:
+                continue
+            series = book.prices.get(p.security_id)
+            if not series:
+                continue
+            p0 = book.close(p.security_id, start)
+            p1 = series[-1][1]
+            if p0 and p1 and series[0][0] <= start + timedelta(days=7):
+                num += p.value_usd * p1 / p0
+                covered += p.value_usd
+        cov = covered / total * 100
+        if key == "1y":
+            out["coverage_1y"] = cov
+        if covered and cov >= min_coverage:
+            out[f"perf_{key}"] = (num / covered - 1) * 100
     return out
 
 

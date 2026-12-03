@@ -32,7 +32,7 @@ def pipeline() -> None:
         return
     http = RateLimitedClient()
     try:
-        for step in (jobs.refresh_fx, jobs.enrich, jobs.refresh_prices):
+        for step in (jobs.refresh_fx, jobs.enrich, jobs.refresh_prices, jobs.backfill_prices):
             try:
                 step(http)
             except Exception:  # noqa: BLE001 — une source de marché indisponible ne bloque pas le calcul

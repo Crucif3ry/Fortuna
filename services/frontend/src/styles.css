@@ -313,7 +313,7 @@ img { max-width: 100%; }
 .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 15px 17px; box-shadow: var(--shadow); position: relative; overflow: hidden; }
 .kpi::after { content: ""; position: absolute; inset: 0 0 auto 0; height: 2px; background: linear-gradient(90deg, var(--gold-1), transparent 70%); opacity: 0.8; }
 .kpi-label { font-size: 0.7rem; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 650; }
-.kpi-value { font-size: 1.6rem; font-weight: 720; margin-top: 4px; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kpi-value { font-size: clamp(1.2rem, 1.55vw, 1.6rem); font-weight: 720; margin-top: 4px; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kpi-sub { font-size: 0.8rem; color: var(--text-2); margin-top: 2px; }
 .sources { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
 
@@ -484,3 +484,6 @@ tr.revoked td { opacity: 0.55; }
   .pricing-grid { grid-template-columns: 1fr; }
   .plan-toggle button { padding: 5px 8px; }
 }
+
+/* montant estimé (quantité x cours de clôture) */
+.est { font-style: italic; color: var(--text-2, inherit); cursor: help; }

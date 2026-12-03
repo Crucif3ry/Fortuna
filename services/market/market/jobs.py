@@ -16,7 +16,8 @@ from fortuna_common.sectors import sector_from_sic
 from fortuna_common.store import market_symbol_for, merge_securities
 
 from . import providers
-from .analytics import Holding, PriceBook, Tx, activity_stats, compute_positions, ownership_key, summarize
+from .analytics import (Holding, PriceBook, Tx, activity_stats, compute_positions, ownership_key, period_returns,
+                        summarize)
 
 log = logging.getLogger("market.jobs")
 FX_SYMBOLS = {"EUR": "EURUSD=X", "CAD": "CADUSD=X", "GBP": "GBPUSD=X", "CHF": "CHFUSD=X"}
@@ -252,6 +253,54 @@ def refresh_prices(http: RateLimitedClient, limit: int = 2000) -> None:
     log.info("Cours vérifiés pour %d/%d titres", done, len(secs))
 
 
+
+BACKFILL_DAYS = 5 * 365 + 10
+
+
+def backfill_prices(http: RateLimitedClient, limit: int = 300) -> None:
+    """Rattrape l'historique de cours sur 5 ans des titres détenus (performance 1 an / 5 ans), une fois par titre,
+    les plus grosses positions d'abord. Les cours récents restent tenus à jour par `refresh_prices`."""
+    today = date.today()
+    want = today - timedelta(days=BACKFILL_DAYS)
+    with transaction() as c:
+        secs = fetch_all(c, """
+            SELECT s.id, s.market_symbol, s.ticker, s.country,
+                   (SELECT min(date) FROM prices p WHERE p.security_id = s.id) AS first_price
+            FROM securities s JOIN (SELECT security_id, sum(value_usd) v FROM positions WHERE value_usd > 0
+                                    GROUP BY security_id) h ON h.security_id = s.id
+            WHERE s.market_symbol IS NOT NULL AND s.price_backfill_at IS NULL
+            ORDER BY h.v DESC LIMIT :l""", l=limit)
+    limited = done = 0
+    for s in secs:
+        if limited >= 3:
+            log.warning("Fournisseur de cours en limitation (HTTP 429) : rattrapage interrompu, reprise au prochain passage")
+            break
+        end = (s["first_price"] - timedelta(days=1)) if s["first_price"] else today
+        closes: list = []
+        splits: list = []
+        if end > want:
+            try:
+                hist = providers.yahoo_history(http, s["market_symbol"], want, end)
+                limited = 0
+            except providers.RateLimited:
+                limited += 1
+                continue
+            closes = hist["closes"] if hist else []
+            splits = hist["splits"] if hist else []
+            if not closes and (s["country"] or "US") == "US" and s["ticker"]:
+                closes = providers.stooq_history(http, s["ticker"], want, end)
+        with transaction() as c:
+            for d, close in closes:
+                c.execute(text("""INSERT INTO prices (security_id, date, close) VALUES (:s, :d, :c)
+                                  ON CONFLICT (security_id, date) DO NOTHING"""), {"s": s["id"], "d": d, "c": close})
+            for d, ratio in splits:
+                c.execute(text("INSERT INTO splits (security_id, date, ratio) VALUES (:s, :d, :r) ON CONFLICT DO NOTHING"),
+                          {"s": s["id"], "d": d, "r": ratio})
+            c.execute(text("UPDATE securities SET price_backfill_at=now() WHERE id=:id"), {"id": s["id"]})
+        done += 1
+    if secs:
+        log.info("Historique 5 ans rattrapé pour %d/%d titres", done, len(secs))
+
 def _refresh_fx(http: RateLimitedClient) -> None:
     """Taux de change : référence officielle BCE (quotidienne), Yahoo en secours pour les devises non couvertes."""
     with transaction() as c:
@@ -369,6 +418,7 @@ def compute_person(c, pid: int, book: PriceBook, sectors: dict[int, str | None])
                                      (SELECT max(as_of_date) FROM holdings h2 WHERE h2.person_id=:p
                                       AND h2.source=h.source)) n_holdings""", p=pid)
     act = activity_stats(txs, book)
+    per = period_returns(positions, book, date.today())
     # portefeuille connu : photos déclarées, ou Form 4 (quantité détenue après chaque opération)
     known = meta["n_holdings"] or any(t.source == "sec_form4" and t.shares_after is not None for t in txs)
     kind = "portfolio" if known else ("activity" if meta["n"] else "empty")
@@ -376,9 +426,9 @@ def compute_person(c, pid: int, book: PriceBook, sectors: dict[int, str | None])
         INSERT INTO person_stats (person_id, total_value_usd, total_cost_usd, unrealized_usd, realized_usd, perf_pct,
             n_positions, n_transactions, last_activity, top_sector, unlisted_value_usd, n_buys, n_sells,
             buy_volume_usd, sell_volume_usd, first_activity, n_declared_holdings, profile_kind, has_floor_values,
-            computed_at)
+            perf_1m, perf_1y, perf_5y, perf_coverage_pct, computed_at)
         VALUES (:p, :tv, :tc, :u, :r, :perf, :np, :nt, :last, :top, :unl, :nb, :ns, :bv, :sv, :first, :nh, :kind,
-            :floor, now())
+            :floor, :p1m, :p1y, :p5y, :pcov, now())
         ON CONFLICT (person_id) DO UPDATE SET total_value_usd=EXCLUDED.total_value_usd,
             total_cost_usd=EXCLUDED.total_cost_usd, unrealized_usd=EXCLUDED.unrealized_usd,
             realized_usd=EXCLUDED.realized_usd, perf_pct=EXCLUDED.perf_pct, n_positions=EXCLUDED.n_positions,
@@ -387,12 +437,14 @@ def compute_person(c, pid: int, book: PriceBook, sectors: dict[int, str | None])
             n_buys=EXCLUDED.n_buys, n_sells=EXCLUDED.n_sells, buy_volume_usd=EXCLUDED.buy_volume_usd,
             sell_volume_usd=EXCLUDED.sell_volume_usd, first_activity=EXCLUDED.first_activity,
             n_declared_holdings=EXCLUDED.n_declared_holdings, profile_kind=EXCLUDED.profile_kind,
-            has_floor_values=EXCLUDED.has_floor_values, computed_at=now()"""),
+            has_floor_values=EXCLUDED.has_floor_values, perf_1m=EXCLUDED.perf_1m, perf_1y=EXCLUDED.perf_1y,
+            perf_5y=EXCLUDED.perf_5y, perf_coverage_pct=EXCLUDED.perf_coverage_pct, computed_at=now()"""),
         {"p": pid, "tv": stats["total_value_usd"], "tc": stats["total_cost_usd"], "u": stats["unrealized_usd"],
          "r": stats["realized_usd"], "perf": stats["perf_pct"], "np": stats["n_positions"], "nt": meta["n"],
          "last": meta["last"], "top": top_sector, "unl": unlisted or 0, "nb": act["n_buys"], "ns": act["n_sells"],
          "bv": act["buy_volume_usd"], "sv": act["sell_volume_usd"], "first": act["first_activity"],
-         "nh": meta["n_holdings"], "kind": kind, "floor": stats["has_floor_values"]})
+         "nh": meta["n_holdings"], "kind": kind, "floor": stats["has_floor_values"],
+         "p1m": per["perf_1m"], "p1y": per["perf_1y"], "p5y": per["perf_5y"], "pcov": round(per["coverage_1y"], 2)})
 
 
 def ingest_changed_since_last_compute() -> bool:

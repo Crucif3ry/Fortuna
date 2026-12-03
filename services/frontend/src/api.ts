@@ -34,6 +34,10 @@ export interface PersonSummary {
   n_declared_holdings: number;
   profile_kind: "portfolio" | "activity" | "empty";
   has_floor_values: boolean;
+  perf_1m: number | null;
+  perf_1y: number | null;
+  perf_5y: number | null;
+  perf_coverage_pct: number | null;
 }
 
 export interface SourceInfo {
@@ -108,6 +112,8 @@ export interface Transaction {
   amount_min: number | null;
   amount_max: number | null;
   amount: number | null;
+  amount_est?: number | null;
+  est_currency?: string | null;
   currency: string;
   ownership: string | null;
   asset_description: string;
@@ -180,6 +186,8 @@ export interface FeedItem {
   amount: number | null;
   amount_min: number | null;
   amount_max: number | null;
+  amount_est?: number | null;
+  est_currency?: string | null;
   currency: string;
   source: string;
   asset_description: string;
@@ -212,6 +220,8 @@ export interface SecurityDetail {
     amount: number | null;
     amount_min: number | null;
     amount_max: number | null;
+    amount_est?: number | null;
+    est_currency?: string | null;
     shares: number | null;
     currency: string;
     source: string;

@@ -36,10 +36,27 @@ SOURCES = {
                 "url": "https://www.cnmv.es/portal/Consultas/Directivos-Consulta.aspx"},
 }
 
-# montant d'une opération en USD (fourchette -> milieu, devise -> taux du jour ou dernier connu)
-TX_USD = """(COALESCE(t.amount, t.shares * t.price) * CASE WHEN t.currency = 'USD' THEN 1 ELSE
-    (SELECT f.rate_usd FROM fx_rates f WHERE f.currency = t.currency AND f.date <= t.tx_date
-     ORDER BY f.date DESC LIMIT 1) END)"""
+def _fx(cur: str) -> str:
+    return f"""(CASE WHEN {cur} = 'USD' THEN 1 ELSE (SELECT f.rate_usd FROM fx_rates f WHERE f.currency = {cur}
+               AND f.date <= t.tx_date ORDER BY f.date DESC LIMIT 1) END)"""
+
+
+# cours de clôture du titre au jour de l'opération (ou le dernier connu avant), devise de cotation
+# (à défaut, titre coté après l'opération : premier cours connu)
+CLOSE_AT = """COALESCE((SELECT pr.close FROM prices pr WHERE pr.security_id = t.security_id AND pr.date <= t.tx_date
+                        ORDER BY pr.date DESC LIMIT 1),
+                       (SELECT pr.close FROM prices pr WHERE pr.security_id = t.security_id AND pr.date > t.tx_date
+                        ORDER BY pr.date LIMIT 1))"""
+SEC_CUR = "(SELECT sc.currency FROM securities sc WHERE sc.id = t.security_id)"
+# montant estimé quand la déclaration ne donne ni montant ni prix (exercice, don, attribution, vente sans prix
+# déclaré…) : quantité x cours de clôture du jour, comme pour les volumes calculés par market
+EST_AMOUNT = f"""(CASE WHEN t.amount IS NULL AND t.price IS NULL AND t.shares IS NOT NULL
+                 THEN t.shares * {CLOSE_AT} END)"""
+
+# montant d'une opération en USD : montant déclaré (milieu de fourchette), sinon quantité x prix déclaré,
+# sinon quantité x cours de clôture du jour
+TX_USD = f"""COALESCE(COALESCE(t.amount, t.shares * t.price) * {_fx('t.currency')},
+                      t.shares * {CLOSE_AT} * {_fx(SEC_CUR)})"""
 
 
 def db():
@@ -83,7 +100,9 @@ PERSON_COLS = """p.id, p.slug, p.full_name, p.category, p.country, p.role, p.org
     COALESCE(s.n_buys, 0) AS n_buys, COALESCE(s.n_sells, 0) AS n_sells,
     COALESCE(s.buy_volume_usd, 0)::float AS buy_volume_usd, COALESCE(s.sell_volume_usd, 0)::float AS sell_volume_usd,
     s.first_activity, COALESCE(s.n_declared_holdings, 0) AS n_declared_holdings,
-    COALESCE(s.profile_kind, 'empty') AS profile_kind, COALESCE(s.has_floor_values, FALSE) AS has_floor_values"""
+    COALESCE(s.profile_kind, 'empty') AS profile_kind, COALESCE(s.has_floor_values, FALSE) AS has_floor_values,
+    s.perf_1m::float AS perf_1m, s.perf_1y::float AS perf_1y, s.perf_5y::float AS perf_5y,
+    s.perf_coverage_pct::float AS perf_coverage_pct"""
 
 NAME_MATCH = """(f_unaccent(lower(p.full_name)) LIKE '%' || f_unaccent(lower(:q)) || '%'
                  OR f_unaccent(lower(p.full_name)) % f_unaccent(lower(:q))
@@ -127,7 +146,7 @@ def list_persons(
     q: str | None = Query(None, max_length=100),
     country: Country | None = None,
     category: Category | None = None,
-    sort: Literal["value", "perf", "activity", "name", "volume"] = "value",
+    sort: Literal["value", "perf", "perf_1m", "perf_1y", "perf_5y", "activity", "name", "volume"] = "value",
     limit: int = Query(30, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ):
@@ -144,6 +163,9 @@ def list_persons(
     order = {
         "value": "COALESCE(s.total_value_usd, 0) DESC, p.full_name",
         "perf": "s.perf_pct DESC NULLS LAST, p.full_name",
+        "perf_1m": "s.perf_1m DESC NULLS LAST, p.full_name",
+        "perf_1y": "s.perf_1y DESC NULLS LAST, p.full_name",
+        "perf_5y": "s.perf_5y DESC NULLS LAST, p.full_name",
         "activity": "s.last_activity DESC NULLS LAST, p.full_name",
         "name": "p.full_name",
         "volume": "COALESCE(s.buy_volume_usd, 0) + COALESCE(s.sell_volume_usd, 0) DESC, p.full_name",
@@ -285,7 +307,8 @@ def person_transactions(
     items = fetch_all(conn, f"""
         SELECT t.id, t.tx_date, t.filed_date, t.tx_type, t.source, t.source_url, t.shares::float, t.price::float,
                t.amount_min::float, t.amount_max::float, t.amount::float, t.currency, t.ownership, t.asset_description,
-               s.ticker, s.market_symbol, s.name AS security_name, s.sector
+               s.ticker, s.market_symbol, s.name AS security_name, s.sector,
+               {EST_AMOUNT}::float AS amount_est, s.currency AS est_currency
         FROM transactions t LEFT JOIN securities s ON s.id = t.security_id
         WHERE t.person_id = :id {filt}
         ORDER BY t.tx_date DESC, t.id DESC LIMIT :limit OFFSET :offset""", **params)
@@ -372,7 +395,8 @@ def security(symbol: str, conn: Connection = Depends(db), v: Viewer = Depends(vi
         WHERE pos.security_id = :id AND pos.value_usd > 0 ORDER BY pos.value_usd DESC""", id=s["id"])
     s["transactions"] = fetch_all(conn, f"""
         SELECT t.tx_date, t.tx_type, t.amount::float, t.amount_min::float, t.amount_max::float, t.shares::float,
-               t.currency, t.source, t.source_url, p.slug, p.full_name, {PHOTO} AS photo_url, p.country
+               t.currency, t.source, t.source_url, p.slug, p.full_name, {PHOTO} AS photo_url, p.country,
+               {EST_AMOUNT}::float AS amount_est, (SELECT currency FROM securities WHERE id = t.security_id) AS est_currency
         FROM transactions t JOIN persons p ON p.id = t.person_id
         WHERE t.security_id = :id AND (CAST(:cut AS date) IS NULL OR t.tx_date >= :cut)
         ORDER BY t.tx_date DESC LIMIT 100""", id=s["id"], cut=history_cutoff(v))
@@ -402,6 +426,7 @@ def recent_transactions(
         where.append("t.tx_type = :t")
     return fetch_all(conn, f"""
         SELECT t.tx_date, t.tx_type, t.amount::float, t.amount_min::float, t.amount_max::float, t.currency,
+               {EST_AMOUNT}::float AS amount_est, s.currency AS est_currency,
                t.source, t.asset_description, s.ticker, s.market_symbol, s.name AS security_name,
                p.slug, p.full_name, {PHOTO} AS photo_url, p.country, p.category
         FROM transactions t JOIN persons p ON p.id = t.person_id LEFT JOIN securities s ON s.id = t.security_id

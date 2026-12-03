@@ -193,9 +193,16 @@ export function Pager({ page, total, size, onPage }: { page: number; total: numb
 export function Amount({
   t,
 }: {
-  t: { amount: number | null; amount_min: number | null; amount_max: number | null; currency: string };
+  t: {
+    amount: number | null;
+    amount_min: number | null;
+    amount_max: number | null;
+    currency: string;
+    amount_est?: number | null;
+    est_currency?: string | null;
+  };
 }) {
-  const { money } = useSession();
+  const { money, t: tr } = useSession();
   if (t.amount_min !== null && t.amount_max !== null && t.amount_min !== t.amount_max)
     return (
       <span title={`${t.amount_min} – ${t.amount_max} ${t.currency}`}>
@@ -205,5 +212,12 @@ export function Amount({
   if (t.amount_min !== null && t.amount_max === null && t.amount === t.amount_min)
     return <span>≥ {money(t.amount_min, { compact: true, from: t.currency })}</span>;
   if (t.amount !== null) return <span>{money(t.amount, { compact: true, from: t.currency })}</span>;
+  // ni montant ni prix déclarés (exercice, don, attribution…) : quantité x cours de clôture du jour
+  if (t.amount_est != null)
+    return (
+      <span className="est" title={tr("amount.estHelp")}>
+        ≈ {money(t.amount_est, { compact: true, from: t.est_currency ?? "USD" })}
+      </span>
+    );
   return <span className="muted">—</span>;
 }

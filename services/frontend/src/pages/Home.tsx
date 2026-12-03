@@ -10,6 +10,12 @@ import { useSession } from "../session";
 type CountryF = "ALL" | Country;
 type CategoryF = "ALL" | "politician" | "investor" | "executive";
 type SortF = "value" | "perf" | "activity" | "volume";
+type PeriodF = "total" | "1m" | "1y" | "5y";
+
+/** Performance affichée selon la période choisie (depuis l'achat, ou portefeuille actuel sur 1 mois / 1 an / 5 ans). */
+export function periodPerf(p: PersonSummary, period: PeriodF): number | null {
+  return period === "total" ? p.perf_pct : p[`perf_${period}`];
+}
 
 /** Valeur principale d'une ligne : valorisation si connue, sinon le flux déclaré (achats / ventes). */
 export function PersonFigure({ p }: { p: PersonSummary }) {
@@ -36,6 +42,7 @@ export function Home() {
   const [country, setCountry] = useState<CountryF>(settings.default_country);
   const [category, setCategory] = useState<CategoryF>("ALL");
   const [sort, setSort] = useState<SortF>("value");
+  const [period, setPeriod] = useState<PeriodF>("1y");
   const [persons, setPersons] = useState<{ total: number; items: PersonSummary[] } | null>(null);
   const [feed, setFeed] = useState<FeedItem[] | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -44,7 +51,7 @@ export function Home() {
   const PAGE = 20;
 
   useEffect(() => setCountry(settings.default_country), [settings.default_country]);
-  useEffect(() => setPage(0), [country, category, sort]);
+  useEffect(() => setPage(0), [country, category, sort, period]);
 
   useEffect(() => {
     setPersons(null);
@@ -52,13 +59,13 @@ export function Home() {
       .persons({
         country: country === "ALL" ? undefined : country,
         category: category === "ALL" ? undefined : category,
-        sort,
+        sort: sort === "perf" && period !== "total" ? `perf_${period}` : sort,
         limit: PAGE,
         offset: page * PAGE,
       })
       .then(setPersons)
       .catch(() => setPersons({ total: 0, items: [] }));
-  }, [country, category, sort, page]);
+  }, [country, category, sort, period, page]);
 
   useEffect(() => {
     api.recent({ country: country === "ALL" ? undefined : country, limit: 15 }).then(setFeed).catch(() => setFeed([]));
@@ -167,6 +174,12 @@ export function Home() {
               { value: "activity", label: t("sort.activity") },
             ]}
           />
+          <Segmented<PeriodF>
+            label={t("period.label")}
+            value={period}
+            onChange={setPeriod}
+            options={(["1m", "1y", "5y", "total"] as const).map((v) => ({ value: v, label: t(`period.${v}`) }))}
+          />
         </div>
       </div>
 
@@ -190,7 +203,9 @@ export function Home() {
                       <th className="num">
                         {t("col.value")} / {t("col.flow")}
                       </th>
-                      <th className="num">{t("col.perf")}</th>
+                      <th className="num">
+                        {t("col.perf")} <span className="muted small">{t(`period.${period}`)}</span>
+                      </th>
                       <th className="num hide-sm">{t("col.lastActivity")}</th>
                     </tr>
                   </thead>
@@ -218,7 +233,7 @@ export function Home() {
                             <div className="muted small">{t("flow.summary", { b: p.n_buys, s: p.n_sells })}</div>
                           )}
                         </td>
-                        <td className={`num ${perfClass(p.perf_pct)}`}>{fmtPct(lang, p.perf_pct)}</td>
+                        <td className={`num ${perfClass(periodPerf(p, period))}`}>{fmtPct(lang, periodPerf(p, period))}</td>
                         <td className="num hide-sm muted">{fmtDate(lang, p.last_activity)}</td>
                       </tr>
                     ))}
