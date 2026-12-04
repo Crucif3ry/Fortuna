@@ -107,6 +107,39 @@ MAX_DOWNLOAD = 8_000_000
 SIZE = 320
 
 
+SMALL = 96
+
+
+def small_variant(jpeg: bytes) -> bytes | None:
+    """Vignette 96 px (listes, fil d'activité : affichée en 32-44 px), ~3 Ko au lieu de ~25 Ko."""
+    import io
+
+    from PIL import Image
+
+    try:
+        im = Image.open(io.BytesIO(jpeg)).convert("RGB")
+    except Exception:  # noqa: BLE001
+        return None
+    im.thumbnail((SMALL, SMALL), Image.LANCZOS)
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=82, optimize=True)
+    return out.getvalue()
+
+
+def fill_small_photos(limit: int = 5000) -> int:
+    """Calcule les vignettes 96 px manquantes (portraits déjà en cache avant leur introduction)."""
+    with transaction() as c:
+        rows = fetch_all(c, "SELECT person_id, data FROM person_photos WHERE data_sm IS NULL LIMIT :l", l=limit)
+    for r in rows:
+        sm = small_variant(bytes(r["data"]))
+        if sm:
+            with transaction() as c:
+                c.execute(text("UPDATE person_photos SET data_sm=:d WHERE person_id=:p"), {"d": sm, "p": r["person_id"]})
+    if rows:
+        log.info("Vignettes 96 px calculées : %d", len(rows))
+    return len(rows)
+
+
 def to_thumbnail(data: bytes) -> tuple[bytes, str] | None:
     """Recadre en carré (visage en haut) et réduit à 320 px, JPEG ~20 Ko."""
     import io
@@ -219,10 +252,10 @@ def cache_photos(http: RateLimitedClient, limit: int = 300) -> int:
         if not thumb:
             continue
         with transaction() as c:
-            c.execute(text("""INSERT INTO person_photos (person_id, content_type, data, source_url)
-                              VALUES (:p, :t, :d, :u) ON CONFLICT (person_id) DO UPDATE SET content_type=EXCLUDED.content_type,
-                              data=EXCLUDED.data, source_url=EXCLUDED.source_url, fetched_at=now()"""),
-                      {"p": r["id"], "t": thumb[1], "d": thumb[0], "u": r["photo_url"]})
+            c.execute(text("""INSERT INTO person_photos (person_id, content_type, data, data_sm, source_url)
+                              VALUES (:p, :t, :d, :sm, :u) ON CONFLICT (person_id) DO UPDATE SET content_type=EXCLUDED.content_type,
+                              data=EXCLUDED.data, data_sm=EXCLUDED.data_sm, source_url=EXCLUDED.source_url, fetched_at=now()"""),
+                      {"p": r["id"], "t": thumb[1], "d": thumb[0], "sm": small_variant(thumb[0]), "u": r["photo_url"]})
         done += 1
     log.info("Photos mises en cache : %d/%d", done, len(rows))
     return done
@@ -230,6 +263,7 @@ def cache_photos(http: RateLimitedClient, limit: int = 300) -> int:
 
 def refresh_photos(http: RateLimitedClient, limit: int | None = None) -> int:
     limit = limit or int(os.environ.get("PHOTOS_MAX_PER_RUN", "300"))
+    fill_small_photos()
     try:
         congress_photos(http)
     except Exception:  # noqa: BLE001
@@ -296,10 +330,10 @@ def import_photos(folder: str | Path) -> int:
                 continue
             c.execute(text("""UPDATE persons SET photo_url=:u, photo_source='manual', photo_checked_at=now()
                               WHERE id=:id"""), {"u": url, "id": pid})
-            c.execute(text("""INSERT INTO person_photos (person_id, content_type, data, source_url)
-                              VALUES (:p, :t, :d, :u) ON CONFLICT (person_id) DO UPDATE SET content_type=EXCLUDED.content_type,
-                              data=EXCLUDED.data, source_url=EXCLUDED.source_url, fetched_at=now()"""),
-                      {"p": pid, "t": thumb[1], "d": thumb[0], "u": url})
+            c.execute(text("""INSERT INTO person_photos (person_id, content_type, data, data_sm, source_url)
+                              VALUES (:p, :t, :d, :sm, :u) ON CONFLICT (person_id) DO UPDATE SET content_type=EXCLUDED.content_type,
+                              data=EXCLUDED.data, data_sm=EXCLUDED.data_sm, source_url=EXCLUDED.source_url, fetched_at=now()"""),
+                      {"p": pid, "t": thumb[1], "d": thumb[0], "sm": small_variant(thumb[0]), "u": url})
         done += 1
     log.info("Photos importées : %d", done)
     return done

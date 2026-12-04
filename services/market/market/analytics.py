@@ -113,6 +113,15 @@ class PriceBook:
         fx = self.fx_usd(self.currency.get(sid, "USD"), d)
         return p * fx if p is not None and fx else None
 
+    def first_usd(self, sid: int) -> float | None:
+        """Premier cours connu (en USD) : sert d'estimation pour une opération antérieure à l'historique."""
+        s = self.prices.get(sid)
+        if not s:
+            return None
+        d, p = s[0]
+        fx = self.fx_usd(self.currency.get(sid, "USD"), d)
+        return p * fx if fx else None
+
     def latest_usd(self, sid: int) -> tuple[float | None, date | None]:
         s = self.prices.get(sid)
         if not s:
@@ -199,6 +208,7 @@ def _tx_positions(txs: list[Tx], book: PriceBook) -> dict[int, Position]:
         shares = cost = realized = 0.0
         last_after: dict[str, tuple[date, float]] = {}
         first_px: float | None = None
+        declared_net = 0.0
         for t in ts:
             f = book.split_factor(sid, t.tx_date)
             fx = book.fx_usd(t.currency, t.tx_date) or (1.0 if t.currency == "USD" else None)
@@ -206,7 +216,8 @@ def _tx_positions(txs: list[Tx], book: PriceBook) -> dict[int, Position]:
             if t.price and t.price > 0 and fx:
                 px = t.price / f * fx
             if px is None:
-                px = book.close_usd(sid, t.tx_date)
+                # cours du jour, sinon premier cours connu (opération antérieure à l'historique de cours)
+                px = book.close_usd(sid, t.tx_date) or book.first_usd(sid)
             if first_px is None:
                 first_px = px
             if t.shares_after is not None:
@@ -216,6 +227,11 @@ def _tx_positions(txs: list[Tx], book: PriceBook) -> dict[int, Position]:
             elif t.amount and px and fx:
                 q = t.amount * fx / px
             else:
+                # aucun cours pour ce titre : on suit le montant déclaré (milieu de fourchette), achats - ventes
+                if t.amount and fx:
+                    sign = 1 if (t.tx_type in ACQUIRE or (t.tx_type not in DISPOSE and t.acquired is True)) else \
+                        -1 if (t.tx_type in DISPOSE or t.acquired is False) else 0
+                    declared_net = max(declared_net + sign * t.amount * fx, 0.0)
                 continue
             if t.tx_type in ACQUIRE or (t.tx_type not in DISPOSE and t.acquired is True):
                 shares += q
@@ -235,6 +251,11 @@ def _tx_positions(txs: list[Tx], book: PriceBook) -> dict[int, Position]:
                 cost += (declared - shares) * (first_px or 0.0)  # titres détenus avant la 1re opération connue
             shares = declared
         if shares <= EPS and abs(realized) < EPS:
+            if declared_net > EPS:
+                # titre sans aucun cours (ticker non coté chez nos fournisseurs) : valorisé au montant déclaré net,
+                # coût inconnu (exclu du calcul de performance), quantité inconnue
+                out[sid] = Position(sid, None, 0.0, declared_net, None, 0.0, "declared",
+                                    ts[-1].tx_date, ts[0].tx_date)
             continue
         price_now, _ = book.latest_usd(sid)
         value = shares * price_now if price_now and shares > EPS else 0.0

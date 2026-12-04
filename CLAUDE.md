@@ -60,6 +60,11 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   d'aujourd'hui, cours d'il y a 1 mois / 1 an / 5 ans → dernier cours (devise de cotation) ; `None` si < 50 % de la valeur
   a un historique (`perf_coverage_pct` = couverture 1 an). Historique 5 ans rattrapé une fois par titre détenu
   (`jobs.backfill_prices`, `securities.price_backfill_at`). Tri `GET /persons?sort=perf_1m|perf_1y|perf_5y`.
+- Ligne sans cours à la date de l'opération : premier cours connu (`PriceBook.first_usd`) ; titre sans aucun cours :
+  valorisé au montant déclaré net achats − ventes (`basis = declared`, coût inconnu → exclu de la performance).
+- Profil `activity` dont le portefeuille reconstitué est valorisé (Trump, Pelosi) : KPI de valorisation/performance
+  (« Valorisation estimée ») + flux dans la carte d'activité. Pipeline : calcul juste après les cours récents, puis
+  rattrapage 5 ans et recalcul ; cours prioritaires pour les titres les plus déclarés.
 - **Montant estimé** : opération sans montant ni prix (Form 4 exercice/don/attribution, ventes sans prix) →
   quantité × cours de clôture du jour (`amount_est` + `est_currency` dans les listes d'opérations, affiché « ≈ » par
   `<Amount>`) ; le même repli est dans `TX_USD` (volumes, mensuel, secteurs, Insiders).
@@ -74,15 +79,19 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
 - **Pro** (sinon HTTP 402 `{"code": "pro_required"}`) : historique complet, `/persons/{slug}/export.csv`
   (`kind=positions|transactions`, cellules neutralisées contre l'injection de formules), `/persons/{slug}/performance`
   (portefeuille actuel rétropolé à poids fixes vs indice `benchmark_prices`, base 100, `rebased_index`),
+  courbe : indice `benchmark_prices` (tâche `benchmarks_job` au démarrage puis toutes les 6 h, indépendante du pipeline),
+  sinon ETF qui le réplique (`BENCHMARK_ETFS`, SPY…), sinon message « indice pas encore chargé » (`benchmark_source`) ;
   `/insiders` (Form 4 / BaFin / CNMV / AMF par secteur + consensus = ≥ 2 dirigeants acheteurs sans vente nette),
   alertes `/auth/alerts` (e-mail SMTP, webhook Discord restreint à discord.com + test, SMS Twilio ; envoi par
   `market/alerts.py` toutes les `ALERTS_EVERY_MINUTES`), console développeur `/auth/api-keys` (clé montrée une fois).
 - Tarifs (`pages/Pricing.tsx::PRO_PRICE_EUR`) : Pro **5 € / mois sans engagement ou 30 € / an**, affichés en euros (devise de
   facturation) avec l'équivalent indicatif dans la devise de l'utilisateur.
-- `BILLING_MODE=simulation` : `PUT /auth/plan` bascule librement (toggle Free/Pro de l'en-tête). Brancher un vrai
+- `BILLING_MODE=simulation` : `PUT /auth/plan` passe de gratuit à Pro (toggle de l'en-tête) ; **un abonné Pro ne peut pas
+  repasser lui-même en gratuit** (HTTP 409 `downgrade_not_allowed`, badge « Pro » à la place du toggle) : la fin
+  d'abonnement viendra du prestataire de paiement. Brancher un vrai
   paiement = mettre à jour `users.plan` depuis le webhook du prestataire et passer `BILLING_MODE` à autre chose.
 - Compte de démo `admin` / `admin` (Pro, `is_admin`) créé au démarrage d'auth si `DEMO_ADMIN=true` (défaut du
-  compose), remis en Pro à chaque connexion (le toggle peut le basculer en gratuit pendant la démo) : **`DEMO_ADMIN=false` en production**. La connexion accepte l'e-mail ou l'identifiant (`users.username`).
+  compose), remis en Pro à chaque connexion : **`DEMO_ADMIN=false` en production**. La connexion accepte l'e-mail ou l'identifiant (`users.username`).
 
 ## Sources (gratuites, publiques, officielles)
 
@@ -97,7 +106,7 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
 | OGE (US) | `us_oge` | 278-T du Président, VP, ministres… | API JSON `extapps2.oge.gov/201/Presiden.nsf/API.xsp/v3/rest` + PDF ; **scans OCR** (Trump) : parseur tolérant (dates « 9/1812026 », « salo »), montants rattachés aux fourchettes officielles |
 | UK Parliament | `uk_parliament` | registre des intérêts (Shareholdings) | `interests-api.parliament.uk`, pages de **20 max** quel que soit `Take` ; photos officielles `members-api…/Thumbnail` |
 | BaFin (DE) | `de_bafin` | Directors' Dealings (art. 19 MAR) | export CSV par initiale d'émetteur (cookie de session), ~1 an d'historique ; prix moyen + volume agrégé |
-| CNMV (ES) | `es_cnmv` | notifications dirigeants (art. 19 MAR) | liste `Directivos-Resultado.aspx?fechad=…&fechah=…&page=n` puis PDF « Standard Form » |
+| CNMV (ES) | `es_cnmv` | notifications dirigeants (art. 19 MAR) | liste `Directivos-Resultado.aspx?fechad=…&fechah=…&page=n` puis PDF « Standard Form » ; **émetteurs IBEX 35 seulement** (`CNMV_IBEX_ONLY`), puis `jobs.curate_spain` garde les `ES_MAX_PROFILES`=20 profils les plus marquants (`python -m market curate`) |
 
 - Investisseurs/dirigeants suivis : `services/collector/collector/registry.yaml` (`cik` connu ou
   `edgar_name` résolu via la recherche EDGAR ; entrée ignorée si introuvable). Les élus sont découverts
@@ -115,7 +124,10 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   `person_photos`) ; un lien mort (404) est oublié pour laisser Wikidata prendre le relais et servies par l'API
   (`/api/persons/{slug}/photo`) : le navigateur ne charge jamais l'hôte d'origine ; sans portrait public (beaucoup de dirigeants BaFin/CNMV) : avatar
   à initiales, ou photo fournie dont on détient les droits (`python -m market photos DIR`, `photo_source=manual`) ; `photo_url` exposé par
-  l'API = cette route (null tant que la photo n'est pas en cache).
+  l'API = cette route **versionnée** (`?v=<date de cache>`, cache immuable 1 an + ETag, mise en cache par nginx) ;
+  `&s=sm` = vignette 96 px (`person_photos.data_sm`, ~3 Ko) pour les petits avatars, 320 px pour le profil.
+- Photo de profil des **utilisateurs** : `PUT /auth/me/avatar` (corps = image, 5 Mo max, nginx `client_max_body_size`),
+  ré-encodée en JPEG 256 px (métadonnées supprimées), table `user_avatars`, servie par clé aléatoire `/auth/avatars/{key}.jpg`.
 - SEC : `SEC_USER_AGENT` obligatoire ("Nom email"), ≤ 10 req/s (limites dans `fortuna_common/http.py`).
 
 ## Commandes

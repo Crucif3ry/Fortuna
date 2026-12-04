@@ -89,7 +89,11 @@ export function PricingPage() {
                 </li>
               ))}
             </ul>
-            {plan === p ? (
+            {plan === "pro" && p === "free" ? (
+              <span className="btn btn-ghost current-badge" aria-disabled="true">
+                <Tw k="pricing.includedInPro" />
+              </span>
+            ) : plan === p ? (
               <span className="btn btn-ghost current-badge" aria-current="true">
                 {t("pricing.current")}
               </span>

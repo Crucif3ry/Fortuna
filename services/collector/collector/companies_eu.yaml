@@ -230,3 +230,13 @@
 - { ticker: ROVI, country: ES, sector: Santé, name: "Laboratorios Rovi", alias: [laboratorios farmaceuticos rovi, rovi] }
 - { ticker: R4, country: ES, sector: Finance, name: "Renta 4 Banco", alias: [renta 4] }
 - { ticker: MCM, country: ES, sector: Matériaux, name: "Miquel y Costas", alias: [miquel y costas] }
+- { ticker: FDR, country: ES, sector: Industrie, name: "Fluidra", alias: [fluidra] }
+- { ticker: IAG, country: ES, sector: Industrie, name: "IAG", alias: [international consolidated airlines, iag] }
+- { ticker: IDR, country: ES, sector: Technologie, name: "Indra", alias: [indra sistemas, indra] }
+- { ticker: ANA, country: ES, sector: Industrie, name: "Acciona", alias: [acciona] }
+- { ticker: ANE, country: ES, sector: Services publics, name: "Acciona Energía", alias: [acciona energia, corporacion acciona energias renovables] }
+- { ticker: SLR, country: ES, sector: Services publics, name: "Solaria", alias: [solaria energia, solaria] }
+- { ticker: MRL, country: ES, sector: Immobilier, name: "Merlin Properties", alias: [merlin properties] }
+- { ticker: COL, country: ES, sector: Immobilier, name: "Inmobiliaria Colonial", alias: [inmobiliaria colonial, colonial] }
+- { ticker: UNI, country: ES, sector: Finance, name: "Unicaja", alias: [unicaja banco, unicaja] }
+- { ticker: PUIG, country: ES, sector: Consommation discrétionnaire, name: "Puig Brands", alias: [puig brands] }

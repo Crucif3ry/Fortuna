@@ -290,7 +290,15 @@ def test_cached_photo_is_served(api):
                        "'https://example.org/x.jpg') ON CONFLICT DO NOTHING"), {"p": pid, "d": jpeg})
     r = api.get("/persons/jane-example/photo")
     assert r.status_code == 200 and r.content == jpeg and r.headers["content-type"] == "image/jpeg"
-    assert api.get("/persons/jane-example").json()["photo_url"] == "/api/persons/jane-example/photo"
+    url = api.get("/persons/jane-example").json()["photo_url"]
+    assert url.startswith("/api/persons/jane-example/photo?v=")
+    # URL versionnée : cache immuable ; ETag -> 304 ; vignette 96 px (repli sur la grande si absente)
+    r = api.get(url.removeprefix("/api"))
+    assert "immutable" in r.headers["cache-control"]
+    assert api.get("/persons/jane-example/photo", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+    with transaction() as c:
+        c.execute(text("UPDATE person_photos SET data_sm=:d WHERE person_id=:p"), {"p": pid, "d": b"small"})
+    assert api.get("/persons/jane-example/photo", params={"s": "sm"}).content == b"small"
 
 
 def test_auth_flow(pipeline):
@@ -356,7 +364,7 @@ def test_manual_photo_import(api, tmp_path):
     assert photos.import_photos(tmp_path) == 1
     r = api.get("/persons/test-investor/photo")
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
-    assert api.get("/persons/test-investor").json()["photo_url"] == "/api/persons/test-investor/photo"
+    assert api.get("/persons/test-investor").json()["photo_url"].startswith("/api/persons/test-investor/photo?v=")
 
 
 def test_free_plan_limits(api, api_free):
@@ -455,9 +463,10 @@ def test_auth_pro_features(pipeline, api_free, monkeypatch):
     assert r.status_code == 200, r.text
     assert r.json()["user"]["plan"] == "pro" and r.json()["user"]["is_admin"] is True
     admin = {"Authorization": f"Bearer {r.json()['token']}"}
-    # compte de démo : basculé en gratuit avec le toggle, il repart en Pro à la connexion suivante
-    assert c.put("/plan", json={"plan": "free"}, headers=admin).json()["plan"] == "free"
-    assert api_free.get("/plan", headers=admin).json()["plan"] == "free"
+    # un abonné Pro ne peut pas repasser lui-même en gratuit
+    r = c.put("/plan", json={"plan": "free"}, headers=admin)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "downgrade_not_allowed"
+    assert api_free.get("/plan", headers=admin).json()["plan"] == "pro"
     r = c.post("/login", json={"email": "admin", "password": "admin"})
     assert r.json()["user"]["plan"] == "pro"
     admin = {"Authorization": f"Bearer {r.json()['token']}"}
@@ -521,8 +530,12 @@ def test_auth_pro_features(pipeline, api_free, monkeypatch):
     assert api_free.get("/insiders", headers={"X-API-Key": k["key"]}).status_code == 200
     assert c.delete(f"/api-keys/{k['id']}", headers=h).status_code == 204
     assert api_free.get("/insiders", headers={"X-API-Key": k["key"]}).status_code == 402
-    # retour au gratuit : les alertes cessent (dispatch ne traite que les comptes Pro)
-    assert c.put("/plan", json={"plan": "free"}, headers=h).json()["plan"] == "free"
+    # l'utilisateur ne peut pas résilier lui-même ; fin d'abonnement (webhook du prestataire) -> gratuit
+    assert c.put("/plan", json={"plan": "free"}, headers=h).status_code == 409
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+    with transaction() as cx:
+        cx.execute(text("UPDATE users SET plan='free' WHERE email='bob@example.org'"))
     assert api_free.get("/insiders", headers=h).status_code == 402
 
 
@@ -550,3 +563,76 @@ def test_period_perf_sort_and_estimated_amount(api):
     items = api.get("/persons/test-investor/transactions").json()["items"]
     gift = next(t for t in items if t["asset_description"] == "est-test")
     assert gift["amount"] is None and gift["amount_est"] == pytest.approx(10 * close)
+
+
+def test_benchmark_etf_fallback(api):
+    """Indice pas encore chargé : la courbe de comparaison utilise l'ETF qui le réplique (SPY pour le S&P 500)."""
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+
+    with transaction() as c:
+        c.execute(text("DELETE FROM benchmark_prices WHERE symbol='^GSPC'"))
+        sid = c.execute(text("""INSERT INTO securities (name, ticker, market_symbol) VALUES ('SPDR S&P 500', 'SPY', 'SPY')
+                                ON CONFLICT (market_symbol) DO UPDATE SET name=EXCLUDED.name RETURNING id""")).scalar_one()
+        for i in range(30):
+            c.execute(text("INSERT INTO prices (security_id, date, close) VALUES (:s, current_date - :i, :c) ON CONFLICT DO NOTHING"),
+                      {"s": sid, "i": i, "c": 500 + i})
+    d = api.get("/persons/test-investor/performance", params={"benchmark": "^GSPC"}).json()
+    assert d["benchmark_source"] == "etf:SPY"
+    assert any(p["benchmark"] is not None for p in d["points"])
+    d = api.get("/persons/test-investor/performance", params={"benchmark": "^IBEX"}).json()
+    assert d["benchmark_source"] is None  # ni indice ni ETF : l'interface l'explique
+
+
+def test_user_avatar(pipeline):
+    import io
+    import sys
+
+    from PIL import Image
+
+    mod = sys.modules["auth_main"]  # chargé par test_auth_flow
+    mod._attempts.clear()  # limitation des tentatives en mémoire, partagée avec les tests précédents
+    c = TestClient(mod.app)
+    tok = c.post("/register", json={"email": "ava@example.org", "password": "motdepasse1", "display_name": "Ava"}).json()
+    h = {"Authorization": f"Bearer {tok['token']}"}
+    assert tok["user"]["avatar_url"] is None
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 400), (200, 30, 30)).save(buf, "PNG")
+    r = c.put("/me/avatar", content=buf.getvalue(), headers={**h, "Content-Type": "image/png"})
+    assert r.status_code == 200, r.text
+    url = r.json()["avatar_url"]
+    assert url.startswith("/auth/avatars/") and c.get("/me", headers=h).json()["user"]["avatar_url"] == url
+    img = c.get(url.removeprefix("/auth"))
+    assert img.headers["content-type"] == "image/jpeg" and "immutable" in img.headers["cache-control"]
+    assert Image.open(io.BytesIO(img.content)).size == (256, 256)  # recadrée en carré et ré-encodée
+    # refus : pas une image, mauvais type, sans jeton
+    assert c.put("/me/avatar", content=b"<svg onload=alert(1)>", headers={**h, "Content-Type": "image/png"}).status_code == 422
+    assert c.put("/me/avatar", content=b"x", headers={**h, "Content-Type": "text/plain"}).status_code == 415
+    assert c.put("/me/avatar", content=buf.getvalue(), headers={"Content-Type": "image/png"}).status_code == 401
+    assert c.delete("/me/avatar", headers=h).json()["avatar_url"] is None
+    assert c.get(url.removeprefix("/auth")).status_code == 404
+
+
+def test_curate_spain(pipeline):
+    """Espagne : seuls les N profils les plus marquants sont gardés (émetteur IBEX 35, poste de premier plan…)."""
+    from fortuna_common.db import transaction
+    from market import jobs
+    from sqlalchemy import text
+
+    with transaction() as c:
+        san = c.execute(text("""INSERT INTO securities (name, ticker, market_symbol, country) VALUES ('Banco Santander', 'SAN', 'SAN.MC', 'ES')
+                                ON CONFLICT (market_symbol) DO UPDATE SET country='ES' RETURNING id""")).scalar_one()
+        ids = {}
+        for slug, role in (("es-presidenta", "Presidenta"), ("es-consejero", "Consejero"), ("es-pequeno", "Consejero")):
+            ids[slug] = c.execute(text("""INSERT INTO persons (slug, full_name, category, country, role)
+                                          VALUES (:s, :s, 'executive', 'ES', :r) RETURNING id"""), {"s": slug, "r": role}).scalar_one()
+        for slug in ("es-presidenta", "es-consejero"):
+            c.execute(text("""INSERT INTO transactions (person_id, security_id, source, source_ref, tx_date, tx_type,
+                                                        asset_description, shares, price, currency)
+                              VALUES (:p, :s, 'es_cnmv', :r, current_date - 5, 'BUY', 'SAN', 100, 4, 'EUR')"""),
+                      {"p": ids[slug], "s": san, "r": f"cur-{slug}"})
+    assert jobs.curate_spain(0) == 0  # 0 = pas de limite
+    assert jobs.curate_spain(2) >= 1
+    with transaction() as c:
+        left = {r[0] for r in c.execute(text("SELECT slug FROM persons WHERE country='ES'"))}
+    assert left == {"es-presidenta", "es-consejero"}

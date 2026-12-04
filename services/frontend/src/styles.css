@@ -524,3 +524,14 @@ th.num .tw { justify-items: end; }
 /* KPI : titre réservé sur 2 lignes, sous-titre sur une ligne -> même hauteur en FR et en EN */
 .kpi-label { height: 2.5em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .kpi-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* abonné Pro : badge à la place de la bascule Free / Pro */
+.plan-badge-pro { display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; color: #3a2a00; background: linear-gradient(135deg, var(--gold-1), var(--gold-2)); }
+.plan-badge-pro:hover { text-decoration: none; filter: brightness(1.05); }
+
+/* photo de profil utilisateur */
+.avatar-edit { display: flex; gap: 18px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+.avatar-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1; min-width: 200px; }
+.avatar-actions p { flex-basis: 100%; margin: 2px 0 0; }
+.file-btn { position: relative; cursor: pointer; }
+.file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }

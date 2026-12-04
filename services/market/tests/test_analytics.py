@@ -83,9 +83,10 @@ def test_holdings_take_precedence_and_summary():
     assert s["n_positions"] == 2
 
 
-def test_missing_price_and_quantity_is_ignored():
+def test_missing_price_and_quantity_falls_back_to_declared_amount():
     txs = [Tx("us_senate", date(2024, 1, 1), "BUY", 5, None, None, 8000, "USD")]
-    assert compute_positions([], txs, book()) == []
+    (p,) = compute_positions([], txs, book())
+    assert p.basis == "declared" and p.value_usd == 8000 and p.shares is None
 
 
 def test_form4_ownership_key_ignores_case_and_last_line_of_day_wins():
@@ -155,3 +156,25 @@ def test_period_returns_weighted_by_current_value_and_coverage():
     assert r["perf_5y"] == pytest.approx(300.0)  # 50 -> 200
     # couverture insuffisante -> pas de chiffre
     assert period_returns(pos, b, today, min_coverage=80)["perf_1y"] is None
+
+
+def test_stock_act_without_any_price_is_valued_at_declared_amount():
+    """Ticker sans aucun cours : la ligne n'est plus ignorée, elle vaut le montant déclaré net (achats - ventes)."""
+    txs = [
+        Tx("us_house", date(2025, 1, 10), "BUY", 7, None, None, 50_000.0, "USD"),
+        Tx("us_house", date(2025, 3, 10), "BUY", 7, None, None, 25_000.0, "USD"),
+        Tx("us_house", date(2025, 6, 10), "SELL", 7, None, None, 15_000.0, "USD"),
+    ]
+    (p,) = compute_positions([], txs, book())
+    assert p.basis == "declared" and p.shares is None
+    assert p.value_usd == pytest.approx(60_000.0) and p.cost_usd == 0.0
+    s = summarize([p])
+    assert s["total_value_usd"] == pytest.approx(60_000.0) and s["perf_pct"] is None
+
+
+def test_trade_before_price_history_uses_first_known_price():
+    """Opération antérieure au premier cours connu : quantité estimée avec ce premier cours, plus ignorée."""
+    txs = [Tx("us_senate", date(2019, 5, 2), "BUY", 3, None, None, 10_000.0, "USD")]
+    b = book(prices={3: [(date(2021, 11, 18), 50.0), (date(2026, 12, 1), 100.0)]})
+    (p,) = compute_positions([], txs, b)
+    assert p.shares == pytest.approx(200.0) and p.value_usd == pytest.approx(20_000.0)

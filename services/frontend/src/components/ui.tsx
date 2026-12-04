@@ -92,12 +92,26 @@ function hue(name: string) {
 }
 
 /** Photo de profil, avec repli sur les initiales (personne morale, photo absente ou inaccessible). */
+/** Portraits des personnalités : vignette 96 px pour les petits avatars (listes), 320 px pour le profil. */
+function smallPhoto(url: string): string {
+  return url.startsWith("/api/persons/") ? `${url}${url.includes("?") ? "&" : "?"}s=sm` : url;
+}
+
 export function Avatar({ url, name, size = "md" }: { url?: string | null; name: string; size?: "sm" | "md" | "lg" }) {
-  const [failed, setFailed] = useState(false);
+  // l'échec est mémorisé par URL : une nouvelle photo (URL différente) est retentée
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const failed = !!url && failedUrl === url;
   return (
     <span className={`avatar avatar-${size}`} aria-hidden="true" style={{ ["--h" as string]: hue(name) }}>
       {url && !failed ? (
-        <img src={url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+        <img
+          src={size === "lg" ? url : smallPhoto(url)}
+          alt=""
+          loading={size === "lg" ? "eager" : "lazy"}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailedUrl(url ?? null)}
+        />
       ) : (
         initials(name)
       )}

@@ -313,9 +313,13 @@ export function PerformanceChart({ slug }: { slug: string }) {
               />
               <Legend formatter={(v) => (v === "portfolio" ? t("perf.portfolio") : data.benchmark_label)} iconType="plainline" />
               <Line type="monotone" dataKey="portfolio" stroke="var(--series-1)" strokeWidth={2.2} dot={false} isAnimationActive={false} connectNulls />
-              <Line type="monotone" dataKey="benchmark" stroke="var(--text-3)" strokeWidth={1.6} strokeDasharray="5 4" dot={false} isAnimationActive={false} connectNulls />
+              <Line type="monotone" dataKey="benchmark" stroke="var(--series-2)" strokeWidth={2} strokeDasharray="6 3" dot={false} isAnimationActive={false} connectNulls />
             </LineChart>
           </ResponsiveContainer>
+          {!data.benchmark_source && <p className="form-error small">{t("perf.noBenchmark", { b: data.benchmark_label })}</p>}
+          {data.benchmark_source?.startsWith("etf:") && (
+            <p className="muted small note">{t("perf.viaEtf", { b: data.benchmark_label, e: data.benchmark_source.slice(4) })}</p>
+          )}
           <p className="muted small note">{t("perf.coverage", { p: Math.round(data.coverage_pct) })}</p>
         </>
       )}

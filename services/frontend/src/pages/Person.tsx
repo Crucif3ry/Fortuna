@@ -78,9 +78,12 @@ export function PersonPage() {
 
   const isFav = favorites.has(person.slug);
   const isActivity = person.profile_kind === "activity";
+  // profil « opérations seulement » mais portefeuille reconstitué valorisé (Trump, Pelosi…) : on affiche aussi
+  // la valorisation et la performance, avec les flux dans la carte d'activité
+  const valuedActivity = isActivity && person.total_value_usd > 0;
   const hasFlows = person.n_buys + person.n_sells > 0;
   const best = positions?.filter((p) => p.perf_pct !== null).sort((a, b) => (b.perf_pct ?? 0) - (a.perf_pct ?? 0))[0];
-  const traded = activity?.n_traded ?? 0;
+  const traded = activity?.n_traded;
 
   const periodKpi = (
     <Kpi
@@ -148,24 +151,30 @@ export function PersonPage() {
         </div>
       </header>
 
-      {isActivity ? (
+      {isActivity && !valuedActivity ? (
         <div className="kpis">
           {flowKpis}
           {hasPeriodPerf && periodKpi}
-          <Kpi label={t("kpi.tradedStocks")} value={fmtNumber(lang, traded)} sub={t("kpi.since", { d: fmtDate(lang, person.first_activity) })} />
+          <Kpi label={t("kpi.tradedStocks")} value={traded === undefined ? "…" : fmtNumber(lang, traded)} sub={t("kpi.since", { d: fmtDate(lang, person.first_activity) })} />
           <Kpi label={t("kpi.declaredTx")} value={fmtNumber(lang, person.n_transactions)} sub={t("kpi.lastActivity", { d: fmtDate(lang, person.last_activity) })} />
         </div>
       ) : (
         <div className="kpis">
           <Kpi
-            label={t("kpi.totalValue")}
+            label={valuedActivity ? t("kpi.estValue") : t("kpi.totalValue")}
             value={
               <>
                 {person.has_floor_values && <span className="muted">≥ </span>}
                 {money(person.total_value_usd, true)}
               </>
             }
-            sub={person.has_floor_values ? t("kpi.floor") : t("kpi.listedLines", { n: person.n_positions })}
+            sub={
+              person.has_floor_values
+                ? t("kpi.floor")
+                : valuedActivity
+                  ? t("kpi.rebuiltLines", { n: person.n_positions })
+                  : t("kpi.listedLines", { n: person.n_positions })
+            }
           />
           <Kpi
             label={t("kpi.totalPerf")}
@@ -192,7 +201,7 @@ export function PersonPage() {
       {hasFlows && activity && (activity.monthly.length > 0 || activity.top.length > 0) && (
         <>
           <Card title={t("person.activity")} subtitle={isActivity ? t("person.activityHelp") : undefined}>
-            {!isActivity && <div className="kpis kpis-inline">{flowKpis}</div>}
+            {(!isActivity || valuedActivity) && <div className="kpis kpis-inline">{flowKpis}</div>}
             <h3 className="subhead">{t("person.monthly")}</h3>
             <ActivityChart monthly={activity.monthly} />
           </Card>

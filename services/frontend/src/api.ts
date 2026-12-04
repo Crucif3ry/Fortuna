@@ -69,7 +69,7 @@ export interface Position {
   realized_usd: number | null;
   perf_pct: number | null;
   weight_pct: number | null;
-  basis: "holdings" | "transactions";
+  basis: "holdings" | "transactions" | "declared";
   as_of: string | null;
   first_date: string | null;
   is_floor: boolean;
@@ -259,6 +259,7 @@ export interface User {
   plan: Plan;
   username?: string | null;
   is_admin?: boolean;
+  avatar_url?: string | null;
 }
 
 export interface Paged<T> {
@@ -287,6 +288,7 @@ export interface Performance {
   benchmark_return_pct: number | null;
   excess_pct: number | null;
   coverage_pct: number;
+  benchmark_source: string | null;
 }
 
 export interface Insiders {
@@ -455,6 +457,9 @@ export const api = {
   login: (b: { email: string; password: string }) =>
     request<{ token: string; user: User; settings: UserSettings }>("/auth/login", { method: "POST", body: JSON.stringify(b) }),
   me: () => request<{ user: User; settings: UserSettings }>("/auth/me"),
+  /** Photo de profil : le fichier est envoyé tel quel, le serveur le recadre et le ré-encode (256 px). */
+  uploadAvatar: (file: File) => request<User>("/auth/me/avatar", { method: "PUT", body: file, headers: { "Content-Type": file.type } }),
+  deleteAvatar: () => request<User>("/auth/me/avatar", { method: "DELETE" }),
   updateProfile: (display_name: string) =>
     request<User>("/auth/me", { method: "PATCH", body: JSON.stringify({ display_name }) }),
   changePassword: (current_password: string, new_password: string) =>

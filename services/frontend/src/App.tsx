@@ -76,7 +76,7 @@ export function App() {
             <QuickPrefs />
             {user ? (
               <NavLink to="/reglages" className="user-pill" title={t("nav.settings")}>
-                <Avatar name={user.display_name} size="sm" />
+                <Avatar url={user.avatar_url} name={user.display_name} size="sm" />
                 <span className="hide-sm">{user.display_name}</span>
               </NavLink>
             ) : (

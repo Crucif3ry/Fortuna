@@ -13,6 +13,13 @@ export function PlanToggle() {
   const { plan, setPlan, user, t } = useSession();
   const nav = useNavigate();
   const [busy, setBusy] = useState(false);
+  if (plan === "pro")
+    // abonné Pro : pas de retour au gratuit depuis l'interface (refusé aussi par le serveur)
+    return (
+      <Link to="/reglages" className="plan-badge-pro" title={t("plan.proActive")}>
+        ★ Pro
+      </Link>
+    );
   const choose = async (p: Plan) => {
     if (p === plan) return;
     if (!user) {

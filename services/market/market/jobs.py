@@ -215,7 +215,11 @@ def refresh_prices(http: RateLimitedClient, limit: int = 2000) -> None:
             FROM securities s
             WHERE s.market_symbol IS NOT NULL
               AND (s.price_checked_at IS NULL OR s.price_checked_at < now() - interval '12 hours')
-            ORDER BY s.price_checked_at NULLS FIRST LIMIT :l""", l=limit)
+            -- jamais vérifiés d'abord, puis les titres les plus déclarés (portefeuilles des personnalités en tête)
+            ORDER BY s.price_checked_at NULLS FIRST,
+                     (SELECT count(*) FROM transactions t WHERE t.security_id = s.id)
+                     + (SELECT count(*) FROM holdings h WHERE h.security_id = s.id) DESC
+            LIMIT :l""", l=limit)
     limited = done = 0
     for s in secs:
         if limited >= 3:
@@ -257,7 +261,7 @@ def refresh_prices(http: RateLimitedClient, limit: int = 2000) -> None:
 BACKFILL_DAYS = 5 * 365 + 10
 
 
-def backfill_prices(http: RateLimitedClient, limit: int = 300) -> None:
+def backfill_prices(http: RateLimitedClient, limit: int = 300) -> int:
     """Rattrape l'historique de cours sur 5 ans des titres détenus (performance 1 an / 5 ans), une fois par titre,
     les plus grosses positions d'abord. Les cours récents restent tenus à jour par `refresh_prices`."""
     today = date.today()
@@ -300,6 +304,7 @@ def backfill_prices(http: RateLimitedClient, limit: int = 300) -> None:
         done += 1
     if secs:
         log.info("Historique 5 ans rattrapé pour %d/%d titres", done, len(secs))
+    return done
 
 def _refresh_fx(http: RateLimitedClient) -> None:
     """Taux de change : référence officielle BCE (quotidienne), Yahoo en secours pour les devises non couvertes."""
@@ -481,3 +486,41 @@ def refresh_benchmarks(http: RateLimitedClient) -> None:
                                   ON CONFLICT (symbol, date) DO UPDATE SET close = EXCLUDED.close"""),
                           {"s": sym, "d": d, "c": close})
         log.info("Indice %s : %d cours", sym, len(closes))
+
+
+# ---------------------------------------------------------------- curation Espagne
+# même liste que le collecteur CNMV (collector/connectors/es_cnmv.py::IBEX35)
+IBEX35 = ["SAN", "BBVA", "ITX", "IBE", "TEF", "REP", "CABK", "AMS", "FER", "ACS", "AENA", "ELE", "NTGY", "GRF", "SAB",
+          "BKT", "MAP", "CLNX", "RED", "ENG", "ACX", "SCYR", "LOG", "ROVI", "FDR", "IAG", "IDR", "ANA", "ANE", "SLR",
+          "MRL", "COL", "UNI", "PUIG", "MEL"]
+ES_TOP_ROLES = r"(presidente|presidenta|consejero delegado|consejera delegada|ceo|chief executive|vicepresidente|director general|directora general)"
+
+
+def curate_spain(max_profiles: int | None = None) -> int:
+    """Ne garde que les `ES_MAX_PROFILES` (20) profils espagnols les plus marquants ; supprime les autres (leurs
+    déclarations restent marquées comme traitées et ne reviennent pas). Score = volume échangé + valeur, multiplié
+    pour une personne physique (pas une société de portefeuille), un poste de premier plan, un émetteur de l'IBEX 35
+    (poids le plus fort) et un portrait. 0 = pas de limite."""
+    limit = int(os.environ.get("ES_MAX_PROFILES", "20")) if max_profiles is None else max_profiles
+    if limit <= 0:
+        return 0
+    with transaction() as c:
+        n = c.execute(text("""
+            WITH scored AS (
+                SELECT p.id,
+                       (COALESCE(s.buy_volume_usd, 0) + COALESCE(s.sell_volume_usd, 0) + COALESCE(s.total_value_usd, 0) + 1)
+                       * (CASE WHEN p.is_entity THEN 0.3 ELSE 1 END)
+                       * (CASE WHEN p.role ~* :roles THEN 3 ELSE 1 END)
+                       * (CASE WHEN EXISTS (SELECT 1 FROM transactions t JOIN securities sc ON sc.id = t.security_id
+                                            WHERE t.person_id = p.id AND sc.country = 'ES' AND sc.ticker = ANY(:ibex))
+                               THEN 10 ELSE 1 END)
+                       * (CASE WHEN EXISTS (SELECT 1 FROM person_photos ph WHERE ph.person_id = p.id) THEN 1.5 ELSE 1 END)
+                       AS score
+                FROM persons p LEFT JOIN person_stats s ON s.person_id = p.id
+                WHERE p.country = 'ES'
+            ), ranked AS (SELECT id, row_number() OVER (ORDER BY score DESC, id) AS rk FROM scored)
+            DELETE FROM persons WHERE id IN (SELECT id FROM ranked WHERE rk > :lim)"""),
+            {"roles": ES_TOP_ROLES, "lim": limit, "ibex": IBEX35}).rowcount
+    if n:
+        log.info("Espagne : %d profils peu significatifs retirés (limite %d)", n, limit)
+    return n

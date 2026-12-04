@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, type AlertRow, type ApiKey, type UserSettings } from "../api";
 import { PlanToggle, ProBadge } from "../components/pro";
-import { Avatar, Card, Empty } from "../components/ui";
+import { Avatar, Card, Empty, Tw } from "../components/ui";
 import { COUNTRIES, countryLabel, fmtDate } from "../format";
 import { CURRENCIES, useSession } from "../session";
 
@@ -240,6 +240,31 @@ export function SettingsPage() {
           <DevConsole />
 
           <Card title={t("settings.profile")}>
+            <div className="avatar-edit">
+              <Avatar url={user.avatar_url} name={user.display_name} size="lg" />
+              <div className="avatar-actions">
+                <label className="btn btn-ghost file-btn">
+                  📷 <Tw k={user.avatar_url ? "settings.avatarChange" : "settings.avatarAdd"} />
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!f) return;
+                      if (f.size > 5 * 1024 * 1024) return run(async () => Promise.reject(new ApiError(413, t("settings.avatarTooBig"))), "");
+                      run(async () => setUser(await api.uploadAvatar(f)), t("settings.avatarSaved"));
+                    }}
+                  />
+                </label>
+                {user.avatar_url && (
+                  <button type="button" className="btn btn-ghost" onClick={() => run(async () => setUser(await api.deleteAvatar()), t("settings.avatarRemoved"))}>
+                    <Tw k="settings.avatarRemove" />
+                  </button>
+                )}
+                <p className="muted small">{t("settings.avatarHelp")}</p>
+              </div>
+            </div>
             <form
               className="form"
               onSubmit={(e) => {

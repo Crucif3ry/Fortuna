@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import io
+import os
 import re
 from datetime import date, timedelta
 from decimal import Decimal
@@ -99,6 +100,19 @@ def parse_notification(text: str) -> dict:
     return {"name": name, "role": role, "issuer": issuer, "pdmr": pdmr, "transactions": txs}
 
 
+# Émetteurs de l'IBEX 35 : seuls les dirigeants des grandes valeurs espagnoles sont suivis (CNMV_IBEX_ONLY=false
+# pour tout collecter). Le nom déclaré est rapproché de companies_eu.yaml.
+IBEX35 = {"SAN", "BBVA", "ITX", "IBE", "TEF", "REP", "CABK", "AMS", "FER", "ACS", "AENA", "ELE", "NTGY", "GRF", "SAB",
+          "BKT", "MAP", "CLNX", "RED", "ENG", "ACX", "SCYR", "LOG", "ROVI", "FDR", "IAG", "IDR", "ANA", "ANE", "SLR",
+          "MRL", "COL", "UNI", "PUIG", "MEL"}
+IBEX_ONLY = os.environ.get("CNMV_IBEX_ONLY", "true").lower() == "true"
+
+
+def is_ibex35(issuer: str | None) -> bool:
+    sec = match_company(issuer or "")
+    return bool(sec and sec.country == "ES" and sec.ticker in IBEX35)
+
+
 class EsCnmvConnector(Connector):
     name = SOURCE
     description = "Espagne — CNMV, opérations des dirigeants et personnes liées"
@@ -131,6 +145,11 @@ class EsCnmvConnector(Connector):
         return n
 
     def _ingest(self, e: dict) -> int:
+        if IBEX_ONLY and not is_ibex35(e["issuer"]):
+            # profils sans intérêt (petites capitalisations, sociétés de portefeuille) : on ne télécharge même pas le PDF
+            with transaction() as c:
+                mark_ingested(c, SOURCE, e["reg"], "skipped", "émetteur hors IBEX 35")
+            return 0
         r = self.http.get(e["url"])
         if r.status_code != 200 or not r.content.startswith(b"%PDF"):
             with transaction() as c:

@@ -7,7 +7,7 @@ from bisect import bisect_right
 from datetime import date, timedelta
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from sqlalchemy.engine import Connection
 
 from fortuna_common.access import FREE_HISTORY_DAYS, FREE_POSITIONS, Viewer, resolve_viewer
@@ -87,11 +87,11 @@ def plan(v: Viewer = Depends(viewer)):
     return {"plan": v.plan, "via": v.via, "free_history_days": FREE_HISTORY_DAYS, "free_positions": FREE_POSITIONS}
 
 
-PHOTO = """(CASE WHEN EXISTS (SELECT 1 FROM person_photos ph WHERE ph.person_id = p.id)
-              THEN '/api/persons/' || p.slug || '/photo' END)"""
-PERSON_COLS = """p.id, p.slug, p.full_name, p.category, p.country, p.role, p.organization, p.party,
-    (CASE WHEN EXISTS (SELECT 1 FROM person_photos ph WHERE ph.person_id = p.id)
-          THEN '/api/persons/' || p.slug || '/photo' END) AS photo_url,
+# URL versionnée (date de mise en cache) : le navigateur et nginx la gardent un an sans revalider
+PHOTO = """(SELECT '/api/persons/' || p.slug || '/photo?v=' || extract(epoch FROM ph.fetched_at)::bigint
+            FROM person_photos ph WHERE ph.person_id = p.id)"""
+PERSON_COLS = f"""p.id, p.slug, p.full_name, p.category, p.country, p.role, p.organization, p.party,
+    {PHOTO} AS photo_url,
     COALESCE(s.total_value_usd, 0)::float AS total_value_usd, COALESCE(s.total_cost_usd, 0)::float AS total_cost_usd,
     COALESCE(s.unrealized_usd, 0)::float AS unrealized_usd, COALESCE(s.realized_usd, 0)::float AS realized_usd,
     s.perf_pct::float AS perf_pct, COALESCE(s.n_positions, 0) AS n_positions,
@@ -194,13 +194,20 @@ def get_person(slug: str, conn: Connection = Depends(db)):
 
 
 @app.get("/persons/{slug}/photo")
-def person_photo(slug: str, conn: Connection = Depends(db)):
-    row = fetch_one(conn, """SELECT ph.content_type, ph.data FROM person_photos ph JOIN persons p ON p.id = ph.person_id
-                             WHERE p.slug = :s""", s=slug)
+def person_photo(slug: str, request: Request, s: Literal["sm", "lg"] = "lg", v: int | None = None,
+                 conn: Connection = Depends(db)):
+    """Portrait en cache : `s=sm` vignette 96 px (listes), sinon 320 px. Avec `v` (version), cache immuable."""
+    row = fetch_one(conn, """SELECT ph.content_type, CASE WHEN :sm THEN COALESCE(ph.data_sm, ph.data) ELSE ph.data END AS data,
+                                    extract(epoch FROM ph.fetched_at)::bigint AS ver
+                             FROM person_photos ph JOIN persons p ON p.id = ph.person_id WHERE p.slug = :slug""",
+                    slug=slug, sm=s == "sm")
     if not row:
         raise HTTPException(404, "Pas de photo")
-    return Response(content=bytes(row["data"]), media_type=row["content_type"],
-                    headers={"Cache-Control": "public, max-age=604800"})
+    etag = f'"{row["ver"]}-{s}"'
+    cache = "public, max-age=31536000, immutable" if v == row["ver"] else "public, max-age=86400"
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cache})
+    return Response(content=bytes(row["data"]), media_type=row["content_type"], headers={"Cache-Control": cache, "ETag": etag})
 
 
 def _positions(conn: Connection, pid: int) -> list[dict]:
@@ -517,6 +524,11 @@ def rebased_index(dates: list[date], series: dict[int, list[tuple[date, float]]]
     return out, w / total_w * 100
 
 
+# ETF répliquant chaque indice : secours si l'indice lui-même n'a pas (encore) de cours
+BENCHMARK_ETFS = {"^GSPC": ("SPY", "VOO", "IVV"), "^FCHI": ("CAC.PA", "C40.PA"), "^GDAXI": ("EXS1.DE",),
+                  "^FTSE": ("ISF.L",), "^IBEX": ("LYXIB.MC",), "^GSPTSE": ("XIU.TO",), "FTSEMIB.MI": ("IMIB.MI",)}
+
+
 @app.get("/persons/{slug}/performance")
 def performance(slug: str, period: Literal["1y", "3y", "5y"] = "1y", benchmark: str | None = Query(None, max_length=12),
                 conn: Connection = Depends(db), v: Viewer = Depends(require_pro)):
@@ -528,6 +540,18 @@ def performance(slug: str, period: Literal["1y", "3y", "5y"] = "1y", benchmark: 
     weights = {r["security_id"]: r["value_usd"] for r in pos if r["value_usd"] and not r["is_floor"]}
     bpts = [(r["date"], r["close"]) for r in fetch_all(conn, """
         SELECT date, close::float FROM benchmark_prices WHERE symbol=:s AND date >= :d ORDER BY date""", s=bench, d=start)]
+    bench_source = "index" if bpts else None
+    if len(bpts) < 2:
+        # indice pas encore chargé (ou fournisseur bloqué) : ETF qui le réplique, s'il a des cours dans la base
+        for etf in BENCHMARK_ETFS.get(bench, ()):
+            rows = fetch_all(conn, """SELECT pr.date, pr.close::float AS close FROM prices pr
+                                      JOIN securities s ON s.id = pr.security_id
+                                      WHERE s.market_symbol = :m AND pr.date >= :d ORDER BY pr.date""", m=etf, d=start)
+            if len(rows) >= 2:
+                bpts, bench_source = [(r["date"], r["close"]) for r in rows], f"etf:{etf}"
+                break
+        else:
+            bpts, bench_source = [], None
     rows = fetch_all(conn, """SELECT security_id, date, close::float FROM prices
                               WHERE security_id = ANY(:ids) AND date >= :d ORDER BY security_id, date""",
                      ids=list(weights) or [0], d=start)
@@ -552,6 +576,7 @@ def performance(slug: str, period: Literal["1y", "3y", "5y"] = "1y", benchmark: 
     return {"period": period, "benchmark": bench, "benchmark_label": BENCHMARKS[bench], "benchmarks": BENCHMARKS,
             "points": points, "portfolio_return_pct": pr, "benchmark_return_pct": br,
             "excess_pct": None if pr is None or br is None else pr - br, "coverage_pct": coverage,
+            "benchmark_source": bench_source,
             "method": "current_holdings_buy_and_hold"}
 
 

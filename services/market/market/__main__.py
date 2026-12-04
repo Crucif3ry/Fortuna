@@ -26,28 +26,57 @@ log = logging.getLogger("market")
 _running = threading.Lock()
 
 
+def _compute() -> None:
+    try:
+        jobs.compute_all()
+    except Exception:  # noqa: BLE001 — les étapes suivantes (indices, photos) restent utiles
+        log.exception("Calcul en erreur")
+
+
 def pipeline() -> None:
     if not _running.acquire(blocking=False):
         log.info("Calcul déjà en cours, ignoré")
         return
     http = RateLimitedClient()
     try:
-        for step in (jobs.refresh_fx, jobs.enrich, jobs.refresh_prices, jobs.backfill_prices):
+        for step in (jobs.refresh_fx, jobs.enrich, jobs.refresh_prices):
             try:
                 step(http)
             except Exception:  # noqa: BLE001 — une source de marché indisponible ne bloque pas le calcul
                 log.exception("Étape %s en erreur", step.__name__)
+        # calcul dès que les cours récents sont là : valorisations visibles sans attendre le rattrapage 5 ans
+        _compute()
         try:
-            jobs.compute_all()
-        except Exception:  # noqa: BLE001 — les étapes suivantes (indices, photos) restent utiles
-            log.exception("Calcul en erreur")
-        try:
-            jobs.refresh_benchmarks(http)
+            jobs.curate_spain()
         except Exception:  # noqa: BLE001
-            log.exception("Indices de référence en erreur")
+            log.exception("Curation Espagne en erreur")
+        try:
+            if jobs.backfill_prices(http):
+                _compute()  # performance 1 an / 5 ans avec l'historique rattrapé
+        except Exception:  # noqa: BLE001
+            log.exception("Rattrapage de l'historique en erreur")
     finally:
         http.close()
         _running.release()
+    benchmarks_job()
+
+
+_bench_lock = threading.Lock()
+
+
+def benchmarks_job() -> None:
+    """Indices de référence (S&P 500, CAC 40…) : tâche à part, lancée au démarrage, pour que les courbes de
+    surperformance aient leur indice sans attendre la fin du premier pipeline (qui peut durer des heures)."""
+    if not _bench_lock.acquire(blocking=False):
+        return
+    http = RateLimitedClient()
+    try:
+        jobs.refresh_benchmarks(http)
+    except Exception:  # noqa: BLE001
+        log.exception("Indices de référence en erreur")
+    finally:
+        http.close()
+        _bench_lock.release()
 
 
 _photos_lock = threading.Lock()
@@ -77,7 +106,7 @@ def on_new_data() -> None:
 def main() -> None:
     setup_logging()
     ap = argparse.ArgumentParser(prog="market")
-    ap.add_argument("cmd", choices=["pipeline", "analytics", "schedule", "photos"])
+    ap.add_argument("cmd", choices=["pipeline", "analytics", "schedule", "photos", "curate"])
     ap.add_argument("folder", nargs="?", help="dossier de photos <slug>.jpg (commande photos)")
     args = ap.parse_args()
     wait_for_db()
@@ -90,10 +119,13 @@ def main() -> None:
         photos.import_photos(args.folder)
     elif args.cmd == "analytics":
         jobs.compute_all()
+    elif args.cmd == "curate":
+        jobs.curate_spain()
     else:
         s = BlockingScheduler(timezone="UTC")
         if os.environ.get("RUN_ON_START", "true").lower() == "true":
             threading.Thread(target=photos_job, daemon=True).start()
+            threading.Thread(target=benchmarks_job, daemon=True).start()
             pipeline()
         s.add_job(pipeline, CronTrigger.from_crontab(os.environ.get("PRICES_CRON", "30 22 * * 1-5"), timezone="UTC"),
                   max_instances=1, coalesce=True, id="pipeline")
@@ -101,6 +133,7 @@ def main() -> None:
                   max_instances=1, coalesce=True, id="watch")
         s.add_job(photos_job, IntervalTrigger(minutes=int(os.environ.get("PHOTOS_EVERY_MINUTES", "30"))),
                   max_instances=1, coalesce=True, id="photos")
+        s.add_job(benchmarks_job, IntervalTrigger(hours=6), max_instances=1, coalesce=True, id="benchmarks")
         s.add_job(alerts.dispatch, IntervalTrigger(minutes=int(os.environ.get("ALERTS_EVERY_MINUTES", "5"))),
                   max_instances=1, coalesce=True, id="alerts")
         log.info("Service market planifié")

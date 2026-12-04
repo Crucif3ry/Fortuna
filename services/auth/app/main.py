@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 import threading
 import time
 from collections import defaultdict, deque
@@ -110,8 +111,9 @@ def current_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer), c
         uid = int(payload["sub"])
     except (jwt.PyJWTError, KeyError, ValueError):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Jeton invalide ou expiré")
-    user = fetch_one(conn, """SELECT id, email, display_name, created_at, plan, plan_since, username, is_admin
-                              FROM users WHERE id=:id""", id=uid)
+    user = fetch_one(conn, """SELECT u.id, u.email, u.display_name, u.created_at, u.plan, u.plan_since, u.username, u.is_admin,
+                                     a.avatar_key
+                              FROM users u LEFT JOIN user_avatars a ON a.user_id = u.id WHERE u.id=:id""", id=uid)
     if not user:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Compte introuvable")
     return user
@@ -142,7 +144,9 @@ def require_pro(user: dict = Depends(current_user)) -> dict:
 
 
 def _public_user(u: dict) -> dict:
-    return {k: u.get(k) for k in ("id", "email", "display_name", "plan", "username", "is_admin")}
+    out = {k: u.get(k) for k in ("id", "email", "display_name", "plan", "username", "is_admin")}
+    out["avatar_url"] = f"/auth/avatars/{u['avatar_key']}.jpg" if u.get("avatar_key") else None
+    return out
 
 
 def _demo_admin() -> bool:
@@ -194,17 +198,18 @@ def register(body: RegisterIn, request: Request, conn: Connection = Depends(db))
     except IntegrityError:
         raise HTTPException(status.HTTP_409_CONFLICT, "Un compte existe déjà avec cet e-mail")
     conn.execute(text("INSERT INTO user_settings (user_id) VALUES (:id)"), {"id": uid})
-    return {"token": make_token(uid), "user": {"id": uid, "email": body.email.lower(), "display_name": body.display_name.strip(),
-                                               "plan": "free", "username": None, "is_admin": False},
-            "settings": _settings(conn, uid)}
+    user = {"id": uid, "email": body.email.lower(), "display_name": body.display_name.strip(), "plan": "free",
+            "username": None, "is_admin": False, "avatar_key": None}
+    return {"token": make_token(uid), "user": _public_user(user), "settings": _settings(conn, uid)}
 
 
 @app.post("/login")
 def login(body: LoginIn, request: Request, conn: Connection = Depends(db)):
     _rate_limit(request)
     ident = body.email.strip()
-    u = fetch_one(conn, """SELECT id, email, display_name, password_hash, plan, username, is_admin FROM users
-                           WHERE email = lower(:e) OR (username IS NOT NULL AND lower(username) = lower(:e))""", e=ident)
+    u = fetch_one(conn, """SELECT u.id, u.email, u.display_name, u.password_hash, u.plan, u.username, u.is_admin, a.avatar_key
+                           FROM users u LEFT JOIN user_avatars a ON a.user_id = u.id
+                           WHERE u.email = lower(:e) OR (u.username IS NOT NULL AND lower(u.username) = lower(:e))""", e=ident)
     try:
         if not u:
             raise VerifyMismatchError
@@ -232,6 +237,11 @@ def set_plan(body: PlanIn, user: dict = Depends(current_user), conn: Connection 
     Avec un vrai prestataire de paiement, ce changement serait fait par son webhook, pas par l'utilisateur."""
     if os.environ.get("BILLING_MODE", "simulation") != "simulation":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Changement de plan via le prestataire de paiement uniquement")
+    if user["plan"] == "pro" and body.plan != "pro":
+        # un abonné Pro ne repasse pas lui-même en gratuit : la fin d'abonnement viendra du prestataire de paiement
+        # (résiliation à l'échéance), jamais d'un clic dans l'interface
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            {"code": "downgrade_not_allowed", "message": "Abonnement Pro actif : retour au gratuit impossible"})
     conn.execute(text("UPDATE users SET plan=:p, plan_since=CASE WHEN plan<>:p THEN now() ELSE plan_since END WHERE id=:id"),
                  {"p": body.plan, "id": user["id"]})
     return {**_public_user(user), "plan": body.plan}
@@ -241,6 +251,71 @@ def set_plan(body: PlanIn, user: dict = Depends(current_user), conn: Connection 
 def update_me(body: ProfileIn, user: dict = Depends(current_user), conn: Connection = Depends(db)):
     conn.execute(text("UPDATE users SET display_name=:n WHERE id=:id"), {"n": body.display_name.strip(), "id": user["id"]})
     return {**_public_user(user), "display_name": body.display_name.strip()}
+
+
+# ---------------------------------------------------------------- photo de profil
+AVATAR_MAX_BYTES = 5 * 1024 * 1024
+AVATAR_SIZE = 256
+
+
+def make_avatar(data: bytes) -> bytes:
+    """Vignette carrée JPEG : l'image envoyée est entièrement décodée puis ré-encodée (métadonnées EXIF, GPS,
+    contenu caché supprimés) ; refus des formats non image et des images démesurées (bombe de décompression)."""
+    from io import BytesIO
+
+    from PIL import Image, ImageOps
+
+    Image.MAX_IMAGE_PIXELS = 40_000_000
+    try:
+        with Image.open(BytesIO(data)) as im:
+            if im.format not in {"JPEG", "PNG", "WEBP", "GIF"}:
+                raise ValueError(im.format)
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            w, h = im.size
+            side = min(w, h)
+            im = im.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
+            im = im.resize((AVATAR_SIZE, AVATAR_SIZE), Image.LANCZOS)
+            out = BytesIO()
+            im.save(out, "JPEG", quality=86, optimize=True)
+            return out.getvalue()
+    except (OSError, ValueError, Image.DecompressionBombError) as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Image invalide (JPEG, PNG, WebP ou GIF)") from e
+
+
+@app.put("/me/avatar")
+async def upload_avatar(request: Request, user: dict = Depends(current_user)):
+    """Photo de profil : corps brut de la requête = fichier image (Content-Type image/*), 5 Mo max."""
+    if not request.headers.get("content-type", "").startswith("image/"):
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Envoyer une image (image/jpeg, image/png…)")
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > AVATAR_MAX_BYTES:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Image trop lourde (5 Mo max)")
+    jpeg = make_avatar(bytes(data))
+    key = secrets.token_urlsafe(18)
+    with get_engine().begin() as conn:
+        conn.execute(text("""INSERT INTO user_avatars (user_id, avatar_key, image) VALUES (:u, :k, :i)
+                             ON CONFLICT (user_id) DO UPDATE SET avatar_key=EXCLUDED.avatar_key, image=EXCLUDED.image,
+                                                                 updated_at=now()"""),
+                     {"u": user["id"], "k": key, "i": jpeg})
+    return _public_user({**user, "avatar_key": key})
+
+
+@app.delete("/me/avatar")
+def delete_avatar(user: dict = Depends(current_user), conn: Connection = Depends(db)):
+    conn.execute(text("DELETE FROM user_avatars WHERE user_id=:u"), {"u": user["id"]})
+    return _public_user({**user, "avatar_key": None})
+
+
+@app.get("/avatars/{key}.jpg")
+def get_avatar(key: str, conn: Connection = Depends(db)):
+    """Image publique (balise <img>) : la clé change à chaque envoi, donc mise en cache longue et immuable."""
+    row = fetch_one(conn, "SELECT image FROM user_avatars WHERE avatar_key=:k", k=key[:64])
+    if not row:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo introuvable")
+    return Response(bytes(row["image"]), media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"})
 
 
 @app.put("/password", status_code=204)
