@@ -130,6 +130,68 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   ré-encodée en JPEG 256 px (métadonnées supprimées), table `user_avatars`, servie par clé aléatoire `/auth/avatars/{key}.jpg`.
 - SEC : `SEC_USER_AGENT` obligatoire ("Nom email"), ≤ 10 req/s (limites dans `fortuna_common/http.py`).
 
+## État du projet (décembre 2026)
+
+Livré, dans l'ordre des commits :
+1. **v1** : collecteurs US (House, Senate, 13F, Form 4) + FR (HATVP), calcul, API, React.
+2. **v2** : Royaume-Uni, BaFin, CNMV, OGE (Trump), devises par utilisateur, profils d'activité, photos, interface FR/EN.
+3. **Photos** : portraits officiels puis Wikidata, cache en base, import manuel, reprise sur 429.
+4. **Free / Pro** : limites côté serveur, export CSV, alertes, clés API, surperformance, Insiders.
+5. **Performance 1 mois / 1 an / 5 ans** triable, montants estimés « ≈ », plan d'architecture (`docs/ARCHITECTURE.md`).
+6. **Identité visuelle** : logo « fortuna. », drapeaux SVG, traduction sans décalage, tarifs 5 €/mois ou 30 €/an.
+7. **Skills** `grill-me` et `grilling` (mattpocock/skills, MIT, copie à l'identique dans `.claude/skills/`).
+8. **Dernier lot** :
+   - courbe portefeuille vs indice (tâche indices dédiée + ETF de secours) ;
+   - un abonné Pro ne repasse pas en gratuit ;
+   - photo de profil utilisateur ;
+   - vignettes 96 px + cache ;
+   - valorisation des profils d'activité (Trump, Pelosi) ;
+   - Espagne limitée à 20 profils IBEX 35.
+
+Migrations appliquées :
+
+| Fichier | Contenu |
+|---|---|
+| 001_schema | schéma de base |
+| 002_market | cours, change, splits, positions |
+| 003_europe_activity_i18n | pays GB/DE/ES, flux, langue |
+| 004_floor_values | valeurs plancher britanniques |
+| 005_person_photos | photos des personnalités |
+| 006_plans_alerts_api | plan, alertes, clés API, indices |
+| 007_period_perf | perf 1m/1a/5a, `price_backfill_at` |
+| 008_user_avatars | photos des utilisateurs, `data_sm` |
+
+La prochaine migration est la 009.
+
+État des tests : 38 tests unitaires (collector + market) et 19 tests d'intégration, tous verts.
+
+Pistes ouvertes (non faites) :
+- vrai paiement : webhook du prestataire → `users.plan`, puis `BILLING_MODE` ≠ simulation ;
+- fournisseur de cours compatible datacenter ;
+- AMF BDIF : toujours désactivé, faute d'URL de listing documentée ;
+- Canada / Italie : élus non couverts (pas de source gratuite).
+
+## Façon de travailler sur ce dépôt
+
+- **Langue** :
+  - réponses et rapports à l'utilisateur en **français** ;
+  - messages de commit en français, à l'infinitif ou au nominal (« Logo « fortuna. », drapeaux SVG… ») ;
+  - aucun identifiant de modèle dans le code ni dans les commits.
+- **Git** :
+  - ne jamais committer `.env` ;
+  - pas de pull request sans demande explicite ;
+  - pousser uniquement sur la branche de travail indiquée par la session.
+- **Avant de livrer** :
+  - lancer les tests unitaires et d'intégration, puis `npm run typecheck` ;
+  - vérifier l'interface dans un vrai navigateur (Playwright est préinstallé), en FR et en EN, à 1360 / 1024 / 390 px, sans décalage au changement de langue ;
+  - mettre à jour ce fichier et `docs/ARCHITECTURE.md`.
+- **Comptes de test** :
+  - `admin` / `admin` = démo Pro ;
+  - visiteur déconnecté = gratuit ;
+  - un compte gratuit créé par l'inscription.
+- **Conteneur cloud sans accès direct au réseau Docker** : construire les images avec `docker build --network host`, puis `docker compose up -d --no-deps <service>`. Si `dockerd` s'arrête, le relancer puis faire `docker compose start`.
+- **Pour cuisiner l'utilisateur sur un plan** : skill `grilling` (ou `/grill-me`).
+
 ## Commandes
 
 ```bash
@@ -163,7 +225,7 @@ npm run typecheck
   `collector/__main__.py::CONNECTORS` et dans `SOURCES` du compose. Ajouter son libellé dans
   `api/app/main.py::SOURCES` et `frontend/src/format.ts::SOURCE_LABEL`.
 - **Schéma** : uniquement par nouveau fichier `db/migrations/NNN_nom.sql` idempotent (jamais modifier un
-  fichier déjà appliqué). `persons.category` ∈ politician/investor/executive, `country` ∈ US/CA/FR/IT,
+  fichier déjà appliqué). `persons.category` ∈ politician/investor/executive, `country` ∈ US/CA/GB/FR/DE/ES/IT (003),
   `tx_type` ∈ BUY/SELL/EXCHANGE/GRANT/EXERCISE/GIFT/OTHER.
 - SQL : SQLAlchemy Core + `text()` avec paramètres nommés, jamais de f-string avec des valeurs utilisateur
   (les f-strings ne servent qu'à assembler des fragments constants).
@@ -206,3 +268,12 @@ npm run typecheck
 - `seed_demo.py` écrit des cours simulés : ne jamais le lancer sur une base réelle (ou `--purge` ensuite).
 - Les services api et auth ont tous deux un package `app` : dans un même venv, le test d'intégration charge
   auth par chemin de fichier.
+- Les indices de référence ne doivent pas dépendre de la fin du pipeline (trop long au premier passage) : `benchmarks_job`
+  tourne seul. Sans indice, la courbe Pro bascule sur un ETF (`benchmark_source = "etf:SPY"`).
+- Profils d'activité : le calcul doit tourner **avant** le rattrapage 5 ans des cours, sinon Trump / Pelosi restent sans
+  valorisation pendant des heures.
+- CSS et `<Tw>` : un sélecteur descendant (`li span`) touche aussi les deux `<span>` internes de `Tw` → utiliser `>`.
+- Tests d'intégration auth : la limitation des tentatives est en mémoire, `mod._attempts.clear()` entre deux scénarios.
+- Playwright : l'en-tête contient un champ de recherche, viser le formulaire par `main form input` ; prévoir des
+  expressions FR|EN dans les sélecteurs par nom.
+- Un abonné Pro ne peut plus repasser en gratuit par l'API : pour tester un retour au gratuit, modifier `users.plan` en base.
