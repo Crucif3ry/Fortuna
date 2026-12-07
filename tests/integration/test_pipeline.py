@@ -390,9 +390,13 @@ def test_free_plan_limits(api, api_free):
     assert api_free.get("/plan").json()["plan"] == "free" and api.get("/plan").json()["plan"] == "pro"
 
     # fonctions Pro : 402 en gratuit
-    for url in ("/persons/test-investor/export.csv", "/persons/test-investor/performance", "/insiders"):
+    for url in ("/persons/test-investor/export.csv", "/persons/test-investor/performance?period=3y", "/insiders"):
         r = api_free.get(url)
         assert r.status_code == 402 and r.json()["detail"]["code"] == "pro_required", url
+    # gratuit : rendement brut 1 an, ni indice ni courbe ajustée au délai (jamais envoyés)
+    perf = api_free.get("/persons/test-investor/performance").json()
+    assert perf["locked"] and "benchmark" not in perf and "delayed_return_pct" not in perf
+    assert all(p["benchmark"] is None and p["delayed"] is None for p in perf["points"])
     csv_text = api.get("/persons/jane-example/export.csv", params={"kind": "transactions"}).text
     assert csv_text.lstrip("\ufeff").startswith("tx_date;") and "recent-test" in csv_text and csv_text.count("\n") == pro["total"] + 1
     assert api.get("/persons/test-investor/export.csv").headers["content-type"].startswith("text/csv")
@@ -434,19 +438,6 @@ def test_api_key_grants_pro(api_free):
     with transaction() as c:
         c.execute(text("UPDATE api_keys SET revoked_at = now() WHERE key_hash = :h"), {"h": digest})
     assert api_free.get("/insiders", headers={"X-API-Key": key}).status_code == 402
-
-
-def test_rebased_index():
-    from app.main import rebased_index
-
-    d0 = date(2025, 1, 1)
-    days = [d0 + timedelta(days=i) for i in range(3)]
-    series = {1: [(d0, 10.0), (days[2], 20.0)], 2: [(d0, 50.0), (days[1], 25.0)], 3: [(d0 + timedelta(days=30), 5.0)]}
-    vals, cov = rebased_index(days, series, {1: 300.0, 2: 100.0, 3: 100.0}, d0)
-    assert vals[0] == pytest.approx(100.0)
-    assert vals[1] == pytest.approx(0.75 * 100 + 0.25 * 50)   # ligne 2 divisée par deux
-    assert vals[2] == pytest.approx(0.75 * 200 + 0.25 * 50)
-    assert cov == pytest.approx(80.0)  # la ligne 3 (pas de cours au départ) est exclue
 
 
 def test_auth_pro_features(pipeline, api_free, monkeypatch):
@@ -544,7 +535,7 @@ def test_period_perf_sort_and_estimated_amount(api):
     from fortuna_common.db import transaction
     from sqlalchemy import text
 
-    for key in ("perf_1m", "perf_1y", "perf_5y"):
+    for key in ("perf_1m", "perf_1y", "perf_3y", "perf_5y"):
         r = api.get("/persons", params={"sort": key})
         assert r.status_code == 200, key
         vals = [p[key] for p in r.json()["items"] if p[key] is not None]
@@ -759,3 +750,33 @@ def test_pea_badge(api, api_free):
     assert all(p["pea_eligible"] is None for p in api_free.get("/persons/claire-exemple/positions").json()["items"])
     assert api.get("/securities/MC.PA").json()["pea_eligible"] is True
     assert api_free.get("/securities/MC.PA").json()["pea_eligible"] is None
+
+
+def test_delay_adjusted_performance(api):
+    """Courbe ajustée au délai : achat le jour J (théorique) contre le jour de publication J+30 (atteignable)."""
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+
+    with transaction() as c:
+        pid = c.execute(text("""INSERT INTO persons (slug, full_name, category, country)
+                                VALUES ('delay-test', 'Delay Test', 'politician', 'US')
+                                ON CONFLICT (slug) DO UPDATE SET full_name = EXCLUDED.full_name RETURNING id""")).scalar_one()
+        sid = c.execute(text("""INSERT INTO securities (name, ticker, market_symbol) VALUES ('Delay Corp', 'DLY', 'DLY')
+                                ON CONFLICT (market_symbol) DO UPDATE SET name = EXCLUDED.name RETURNING id""")).scalar_one()
+        for i in range(0, 121):  # +1 $ par jour : 100 $ il y a 120 jours, 220 $ aujourd'hui
+            c.execute(text("""INSERT INTO prices (security_id, date, close) VALUES (:s, current_date - :i, :c)
+                              ON CONFLICT (security_id, date) DO UPDATE SET close = EXCLUDED.close"""),
+                      {"s": sid, "i": i, "c": 220 - i})
+        c.execute(text("""INSERT INTO transactions (person_id, security_id, source, source_ref, tx_date, filed_date, tx_type,
+                                                    asset_description, amount_min, amount_max, amount, currency)
+                          VALUES (:p, :s, 'us_house', 'delay-test', current_date - 90, current_date - 60, 'BUY',
+                                  'Delay Corp', 1001, 15000, 8000, 'USD') ON CONFLICT DO NOTHING"""), {"p": pid, "s": sid})
+    d = api.get("/persons/delay-test/performance").json()
+    assert d["method"] == "replay" and not d["locked"]
+    assert date.fromisoformat(d["started"]) <= date.today() - timedelta(days=88)
+    # théorique : 130 $ → 220 $ ; atteignable : 160 $ → 220 $ ; le délai coûte ~31 points
+    assert abs(d["portfolio_return_pct"] - (220 / 130 - 1) * 100) < 2
+    assert abs(d["delayed_return_pct"] - (220 / 160 - 1) * 100) < 2
+    assert d["delay_gap_pts"] < -25 and d["median_delay_days"] == 30
+    assert all(p["delayed"] == 100 for p in d["points"] if p["date"] < (date.today() - timedelta(days=60)).isoformat()
+               and p["portfolio"] is not None)

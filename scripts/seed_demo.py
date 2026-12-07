@@ -99,6 +99,28 @@ def seed_recent() -> None:
                     shares=Decimal(shares) if shares else None, is_planned=bool(extra.get("planned")), raw=raw))
 
 
+def seed_benchmarks() -> None:
+    """Indices S&P 500 et CAC 40 SIMULÉS sur 5 ans (courbes de performance Pro hors réseau).
+    N'écrase jamais un cours réel ; supprimés par --purge (le service market les recharge)."""
+    import math
+    from datetime import date, timedelta
+
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+
+    today = date.today()
+    rows = []
+    for sym, base, drift, amp in (("^GSPC", 3700.0, 0.00045, 0.06), ("^FCHI", 6000.0, 0.00025, 0.08)):
+        for i in range(5 * 366, -1, -1):
+            d = today - timedelta(days=i)
+            if d.weekday() < 5:
+                n = 5 * 366 - i
+                rows.append({"s": sym, "d": d, "c": round(base * math.exp(drift * n) * (1 + amp * math.sin(n / 90)), 2)})
+    with transaction() as c:
+        c.execute(text("""INSERT INTO benchmark_prices (symbol, date, close) VALUES (:s, :d, :c)
+                          ON CONFLICT (symbol, date) DO NOTHING"""), rows)
+
+
 def seed() -> None:
     import os
     import tempfile
@@ -149,6 +171,7 @@ def seed() -> None:
                        "WHERE external_id IN ('investisseur-demo', 'dirigeant-demo', 'jane example|CA', "
                        "'john sample', 'claire exemple'))"))
     seed_recent()
+    seed_benchmarks()
     jobs.refresh_fx(http)
     jobs.enrich(http)
     jobs.refresh_prices(http)
@@ -180,6 +203,7 @@ def purge() -> None:
         c.execute(text("DELETE FROM prices WHERE security_id IN (SELECT id FROM demo_sec)"))
         c.execute(text("UPDATE securities SET price_checked_at = NULL WHERE id IN (SELECT id FROM demo_sec)"))
         c.execute(text("DELETE FROM fx_rates"))  # taux simulés ; rechargés depuis 2015 par market
+        c.execute(text("DELETE FROM benchmark_prices WHERE symbol IN ('^GSPC', '^FCHI')"))  # indices simulés
     print(f"{n} personnes de démo supprimées.")
 
 

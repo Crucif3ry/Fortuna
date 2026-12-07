@@ -16,10 +16,10 @@ import {
   YAxis,
 } from "recharts";
 import { api, type Activity, type Performance, type Position, type SectorRow } from "../api";
-import { fmtDate, fmtMonth, fmtPct, locale, perfClass } from "../format";
+import { fmtDate, fmtMonth, fmtPct, fmtPts, locale, perfClass } from "../format";
 import { sectorLabel } from "../i18n";
 import { useSession } from "../session";
-import { Both } from "./ui";
+import { Segmented, Tw } from "./ui";
 
 // Ordre catégoriel fixe (validé daltonisme), 8 couleurs max ; au-delà tout va dans « Autres » (gris).
 const SLOTS = 8;
@@ -239,46 +239,68 @@ export function PriceLine({ prices, currency }: { prices: { date: string; close:
 }
 
 type Period = "1y" | "3y" | "5y";
+type Mode = "none" | "delayed";
 
-/** Surperformance (Pro) : portefeuille actuel rétropolé contre un indice, base 100, sur 1 / 3 / 5 ans. */
+/** Performance des déclarations rejouées, base 100 (fortuna_common/replay.py).
+ *  Pro : 1 / 3 / 5 ans, indice (S&P 500, CAC 40…), « Sans délai » (par défaut) ou « Ajusté au délai » de publication,
+ *  avec le coût du délai en points. Gratuit : rendement brut 1 an, sans indice ni délai (le serveur ne les envoie pas). */
 export function PerformanceChart({ slug }: { slug: string }) {
-  const { t, lang } = useSession();
+  const { t, lang, isPro } = useSession();
   const [period, setPeriod] = useState<Period>("1y");
+  const [mode, setMode] = useState<Mode>("none");
   const [bench, setBench] = useState<string | undefined>(undefined);
   const [data, setData] = useState<Performance | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-    api.performance(slug, period, bench).then(setData).catch(() => setFailed(true));
-  }, [slug, period, bench]);
+    api.performance(slug, isPro ? period : "1y", isPro ? bench : undefined).then(setData).catch(() => setFailed(true));
+  }, [slug, period, bench, isPro]);
 
-  const pts = data?.points.filter((p) => p.portfolio !== null || p.benchmark !== null) ?? [];
-  const hasCurve = pts.some((p) => p.portfolio !== null);
+  const delayed = isPro && mode === "delayed";
+  const main = delayed ? "delayed" : "portfolio";
+  const pts = data?.points.filter((p) => p[main] !== null || p.benchmark !== null) ?? [];
+  const hasCurve = pts.some((p) => p[main] !== null);
   const pct = (v: number | null | undefined) => fmtPct(lang, v ?? null);
+  const ret = delayed ? data?.delayed_return_pct : data?.portfolio_return_pct;
+  const excess = delayed ? data?.delayed_excess_pct : data?.excess_pct;
+  const label = (k: string) => (k === "portfolio" ? (delayed ? t("perf.noDelay") : t("perf.portfolio")) : k === "delayed" ? t("perf.delayed") : data?.benchmark_label ?? "");
+  const periodStart = data && pts.length ? pts[0].date : null;
   return (
     <div>
-      <div className="perf-head">
-        <div className="segmented" role="radiogroup" aria-label={t("perf.title")}>
-          {(["1y", "3y", "5y"] as const).map((p) => (
-            <button key={p} type="button" role="radio" aria-checked={period === p} className={period === p ? "on" : ""} onClick={() => setPeriod(p)}>
-              <Both render={(l) => (l === "fr" ? p.replace("y", " an") + (p === "1y" ? "" : "s") : p.replace("y", " yr"))} />
-            </button>
-          ))}
+      {isPro && (
+        <div className="perf-head">
+          <Segmented
+            label={t("perf.title")}
+            value={period}
+            onChange={setPeriod}
+            options={(["1y", "3y", "5y"] as const).map((p) => ({ value: p, label: <Tw k={`period.${p}`} /> }))}
+          />
+          <Segmented
+            label={t("perf.modeLabel")}
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: "none", label: <Tw k="perf.noDelay" />, title: t("perf.noDelayHelp") },
+              { value: "delayed", label: <Tw k="perf.delayed" />, title: t("perf.delayedHelp") },
+            ]}
+          />
+          {data?.benchmarks && (
+            <label className="inline-select">
+              <span className="muted small">
+                <Tw k="perf.benchmark" />
+              </span>
+              <select className="fixed-select" value={data.benchmark} onChange={(e) => setBench(e.target.value)}>
+                {Object.entries(data.benchmarks).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
-        {data && (
-          <label className="inline-select">
-            <span className="muted small">{t("perf.benchmark")}</span>
-            <select value={data.benchmark} onChange={(e) => setBench(e.target.value)}>
-              {Object.entries(data.benchmarks).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-      </div>
+      )}
       {failed ? (
         <p className="muted">{t("common.error")}</p>
       ) : !data ? (
@@ -289,41 +311,52 @@ export function PerformanceChart({ slug }: { slug: string }) {
         <>
           <div className="perf-kpis">
             <div>
-              <span className="muted small">{t("perf.portfolio")}</span>
-              <b className={perfClass(data.portfolio_return_pct)}>{pct(data.portfolio_return_pct)}</b>
+              <span className="muted small">{delayed ? t("perf.delayed") : t("perf.portfolio")}</span>
+              <b className={perfClass(ret ?? null)}>{pct(ret)}</b>
             </div>
-            <div>
-              <span className="muted small">{data.benchmark_label}</span>
-              <b className={perfClass(data.benchmark_return_pct)}>{pct(data.benchmark_return_pct)}</b>
-            </div>
-            <div>
-              <span className="muted small">{t("perf.excess")}</span>
-              <b className={perfClass(data.excess_pct)}>{data.excess_pct === null ? "—" : `${data.excess_pct >= 0 ? "+" : ""}${data.excess_pct.toFixed(1)} pts`}</b>
-            </div>
+            {isPro && (
+              <>
+                <div>
+                  <span className="muted small">{data.benchmark_label}</span>
+                  <b className={perfClass(data.benchmark_return_pct ?? null)}>{pct(data.benchmark_return_pct)}</b>
+                </div>
+                <div>
+                  <span className="muted small">{t("perf.excess")}</span>
+                  <b className={perfClass(excess ?? null)}>{fmtPts(lang, excess)}</b>
+                </div>
+                {delayed && (
+                  <div title={t("perf.delayedHelp")}>
+                    <span className="muted small">
+                      {t("perf.delayCost")}
+                      {data.median_delay_days != null && <> · {t("perf.medianDelay", { n: data.median_delay_days })}</>}
+                    </span>
+                    <b className={perfClass(data.delay_gap_pts ?? null)}>{fmtPts(lang, data.delay_gap_pts)}</b>
+                  </div>
+                )}
+              </>
+            )}
           </div>
           <ResponsiveContainer width="100%" height={280}>
             <LineChart data={pts} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
               <CartesianGrid vertical={false} stroke="var(--grid)" />
               <XAxis dataKey="date" tickFormatter={(d: string) => fmtMonth(lang, d.slice(0, 7))} minTickGap={48} stroke="var(--text-3)" fontSize={12} tickLine={false} axisLine={false} />
-              <YAxis domain={["auto", "auto"]} width={44} stroke="var(--text-3)" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(v: number) => v.toFixed(0)} />
+              <YAxis domain={["auto", "auto"]} width={44} stroke="var(--text-3)" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(v: number) => v.toFixed(Number.isInteger(v) ? 0 : 1)} />
               <ReferenceLine y={100} stroke="var(--border-strong)" strokeDasharray="3 3" />
-              <Tooltip
-                contentStyle={tooltipStyle}
-                labelFormatter={(d) => fmtDate(lang, String(d))}
-                formatter={(v, name) => [Number(v).toFixed(1), name === "portfolio" ? t("perf.portfolio") : data.benchmark_label]}
-              />
-              <Legend formatter={(v) => (v === "portfolio" ? t("perf.portfolio") : data.benchmark_label)} iconType="plainline" />
-              <Line type="monotone" dataKey="portfolio" stroke="var(--series-1)" strokeWidth={2.2} dot={false} isAnimationActive={false} connectNulls />
-              <Line type="monotone" dataKey="benchmark" stroke="var(--series-2)" strokeWidth={2} strokeDasharray="6 3" dot={false} isAnimationActive={false} connectNulls />
+              <Tooltip contentStyle={tooltipStyle} labelFormatter={(d) => fmtDate(lang, String(d))} formatter={(v, name) => [Number(v).toFixed(1), label(String(name))]} />
+              <Legend formatter={(v) => label(String(v))} iconType="plainline" />
+              <Line type="monotone" dataKey={main} stroke="var(--series-1)" strokeWidth={2.2} dot={false} isAnimationActive={false} connectNulls />
+              {delayed && <Line type="monotone" dataKey="portfolio" stroke="var(--series-3)" strokeWidth={1.4} strokeDasharray="2 3" dot={false} isAnimationActive={false} connectNulls />}
+              {isPro && <Line type="monotone" dataKey="benchmark" stroke="var(--series-2)" strokeWidth={2} strokeDasharray="6 3" dot={false} isAnimationActive={false} connectNulls />}
             </LineChart>
           </ResponsiveContainer>
-          {!data.benchmark_source && <p className="form-error small">{t("perf.noBenchmark", { b: data.benchmark_label })}</p>}
-          {data.benchmark_source?.startsWith("etf:") && (
-            <p className="muted small note">{t("perf.viaEtf", { b: data.benchmark_label, e: data.benchmark_source.slice(4) })}</p>
-          )}
+          {data.started && periodStart && data.started > periodStart && <p className="muted small note">{t("perf.since", { d: fmtDate(lang, data.started) })}</p>}
+          {isPro && !data.benchmark_source && <p className="form-error small">{t("perf.noBenchmark", { b: data.benchmark_label ?? "" })}</p>}
+          {data.benchmark_source?.startsWith("etf:") && <p className="muted small note">{t("perf.viaEtf", { b: data.benchmark_label ?? "", e: data.benchmark_source.slice(4) })}</p>}
+          {delayed && <p className="muted small note">{t("perf.delayedHelp")}</p>}
           <p className="muted small note">{t("perf.coverage", { p: Math.round(data.coverage_pct) })}</p>
         </>
       )}
+      {!isPro && <p className="muted small note">{t("perf.freeMore")}</p>}
     </div>
   );
 }

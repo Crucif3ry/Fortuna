@@ -494,9 +494,9 @@ def compute_person(c, pid: int, book: PriceBook, sectors: dict[int, str | None])
         INSERT INTO person_stats (person_id, total_value_usd, total_cost_usd, unrealized_usd, realized_usd, perf_pct,
             n_positions, n_transactions, last_activity, top_sector, unlisted_value_usd, n_buys, n_sells,
             buy_volume_usd, sell_volume_usd, first_activity, n_declared_holdings, profile_kind, has_floor_values,
-            perf_1m, perf_1y, perf_5y, perf_coverage_pct, computed_at)
+            perf_1m, perf_1y, perf_3y, perf_5y, perf_coverage_pct, computed_at)
         VALUES (:p, :tv, :tc, :u, :r, :perf, :np, :nt, :last, :top, :unl, :nb, :ns, :bv, :sv, :first, :nh, :kind,
-            :floor, :p1m, :p1y, :p5y, :pcov, now())
+            :floor, :p1m, :p1y, :p3y, :p5y, :pcov, now())
         ON CONFLICT (person_id) DO UPDATE SET total_value_usd=EXCLUDED.total_value_usd,
             total_cost_usd=EXCLUDED.total_cost_usd, unrealized_usd=EXCLUDED.unrealized_usd,
             realized_usd=EXCLUDED.realized_usd, perf_pct=EXCLUDED.perf_pct, n_positions=EXCLUDED.n_positions,
@@ -505,14 +505,14 @@ def compute_person(c, pid: int, book: PriceBook, sectors: dict[int, str | None])
             n_buys=EXCLUDED.n_buys, n_sells=EXCLUDED.n_sells, buy_volume_usd=EXCLUDED.buy_volume_usd,
             sell_volume_usd=EXCLUDED.sell_volume_usd, first_activity=EXCLUDED.first_activity,
             n_declared_holdings=EXCLUDED.n_declared_holdings, profile_kind=EXCLUDED.profile_kind,
-            has_floor_values=EXCLUDED.has_floor_values, perf_1m=EXCLUDED.perf_1m, perf_1y=EXCLUDED.perf_1y,
+            has_floor_values=EXCLUDED.has_floor_values, perf_1m=EXCLUDED.perf_1m, perf_1y=EXCLUDED.perf_1y, perf_3y=EXCLUDED.perf_3y,
             perf_5y=EXCLUDED.perf_5y, perf_coverage_pct=EXCLUDED.perf_coverage_pct, computed_at=now()"""),
         {"p": pid, "tv": stats["total_value_usd"], "tc": stats["total_cost_usd"], "u": stats["unrealized_usd"],
          "r": stats["realized_usd"], "perf": stats["perf_pct"], "np": stats["n_positions"], "nt": meta["n"],
          "last": meta["last"], "top": top_sector, "unl": unlisted or 0, "nb": act["n_buys"], "ns": act["n_sells"],
          "bv": act["buy_volume_usd"], "sv": act["sell_volume_usd"], "first": act["first_activity"],
          "nh": meta["n_holdings"], "kind": kind, "floor": stats["has_floor_values"],
-         "p1m": per["perf_1m"], "p1y": per["perf_1y"], "p5y": per["perf_5y"], "pcov": round(per["coverage_1y"], 2)})
+         "p1m": per["perf_1m"], "p1y": per["perf_1y"], "p3y": per["perf_3y"], "p5y": per["perf_5y"], "pcov": round(per["coverage_1y"], 2)})
 
 
 def ingest_changed_since_last_compute() -> bool:

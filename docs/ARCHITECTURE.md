@@ -147,9 +147,9 @@ flowchart TD
 
     FREE --> H["history_cutoff = aujourd'hui − 30 j<br/>lignes plus anciennes jamais envoyées,<br/>seul leur nombre <code>locked</code>"]
     FREE --> L["positions : 10 premières lignes,<br/>reste agrégé <code>locked_value_usd</code>"]
-    FREE --> X["export.csv · performance · insiders · convergence<br/>→ HTTP 402 {code: pro_required}"]
-    FREE --> N["pea_eligible = null, convergence = {locked}"]
-    PRO --> ALL["historique complet, toutes les lignes,<br/>export CSV, surperformance vs indice, Insiders,<br/>score de convergence, badge PEA*"]
+    FREE --> X["export.csv · performance 3 / 5 ans · insiders · convergence<br/>→ HTTP 402 {code: pro_required}"]
+    FREE --> N["pea_eligible = null, convergence = {locked}<br/>performance : 1 an brut, sans indice ni délai"]
+    PRO --> ALL["historique complet, toutes les lignes,<br/>export CSV, surperformance vs indice, Insiders,<br/>score de convergence, badge PEA*,<br/>courbes 1 / 3 / 5 ans sans délai ou ajustées"]
 ```
 
 Badge PEA\* : règle indicative sur le préfixe de l'ISIN (UE / EEE, fonds exclus), exceptions dans
@@ -180,8 +180,21 @@ flowchart LR
   pondéré (STOCK Act, Form 4, BaFin, CNMV) ; tout converti en **USD**, la SPA convertit dans la devise de l'utilisateur
   (`/api/fx`).
 - **Performance par période** (`period_returns`) : portefeuille actuel, poids d'aujourd'hui, rendement de chaque ligne
-  entre le cours d'il y a 1 mois / 1 an / 5 ans et le dernier cours ; non calculée si moins de 50 % de la valeur a un
-  historique. Triable : `GET /api/persons?sort=perf_1m|perf_1y|perf_5y`.
+  entre le cours d'il y a 1 mois / 1 an / 3 ans / 5 ans et le dernier cours ; non calculée si moins de 50 % de la valeur
+  a un historique. Triable : `GET /api/persons?sort=perf_1m|perf_1y|perf_3y|perf_5y`.
+- **Courbe ajustée au délai** (`fortuna_common/replay.py`, à la demande dans l'API) : les déclarations sont rejouées
+  deux fois, au jour de l'opération (« sans délai », rendement théorique) et au jour de leur publication légale
+  (« ajusté au délai », rendement atteignable par un copieur) ; l'écart en points mesure le coût du délai de publication.
+
+```mermaid
+flowchart LR
+    T["transactions<br/>tx_date · filed_date"] --> E["événements de rejeu<br/>delta · set (shares_after) · snapshot"]
+    H["holdings 13F / HATVP<br/>as_of_date · filed_date"] --> E
+    E -->|"date de l'opération"| S["courbe sans délai"]
+    E -->|"date de publication"| D["courbe ajustée au délai"]
+    B["benchmark_prices<br/>S&P 500 · CAC 40…"] --> I["indice recalé au 1er jour investi"]
+    S & D & I --> API["GET /persons/{slug}/performance"]
+```
 - **Achat réel** : colonne calculée `transactions.open_market` (marché libre, hors attributions, exercices,
   souscriptions et plans 10b5-1 `is_planned`) ; filtre `real` des listes d'opérations, de la vue Insiders et des alertes.
 - **Score de convergence** (`market/convergence.py`) : par titre, achats au marché libre de familles différentes (élus,

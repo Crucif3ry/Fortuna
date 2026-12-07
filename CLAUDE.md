@@ -65,10 +65,16 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   coût moyen pondéré ;
   quantité STOCK Act = milieu de fourchette ÷ cours du jour ; Form 4 : `shares_after` fait foi.
 - Quantités ramenées à la base actuelle via `splits`. La photo prime sur les transactions pour un même titre.
-- **Performance par période** (`period_returns`) : `person_stats.perf_1m/perf_1y/perf_5y` = portefeuille actuel à poids
-  d'aujourd'hui, cours d'il y a 1 mois / 1 an / 5 ans → dernier cours (devise de cotation) ; `None` si < 50 % de la valeur
+- **Performance par période** (`period_returns`) : `person_stats.perf_1m/perf_1y/perf_3y/perf_5y` (3 ans : 011) = portefeuille
+  actuel à poids d'aujourd'hui, cours d'il y a 1 mois / 1 an / 3 ans / 5 ans → dernier cours (devise de cotation) ; `None` si < 50 % de la valeur
   a un historique (`perf_coverage_pct` = couverture 1 an). Historique 5 ans rattrapé une fois par titre détenu
-  (`jobs.backfill_prices`, `securities.price_backfill_at`). Tri `GET /persons?sort=perf_1m|perf_1y|perf_5y`.
+  (`jobs.backfill_prices`, `securities.price_backfill_at`). Tri `GET /persons?sort=perf_1m|perf_1y|perf_3y|perf_5y`.
+- **Courbe de performance ajustée au délai** (`fortuna_common/replay.py`, `GET /persons/{slug}/performance`) : rejeu jour
+  par jour des déclarations (opérations en variation, Form 4 `shares_after` = détention, photos 13F/HATVP = portefeuille
+  complet, planchers britanniques exclus), rendement pondéré dans le temps base 100, cours x dernier taux de change.
+  `portfolio` = **sans délai** (exécution à `tx_date` / `as_of_date`), `delayed` = **ajusté au délai** (exécution à
+  `filed_date` ; le copieur reste en liquidités d'ici là, `cash_from`) ; `delay_gap_pts` = écart en points,
+  `median_delay_days`. Indice recalé au premier jour investi (`started`). Axe = séances de l'indice ∪ des titres.
 - Ligne sans cours à la date de l'opération : premier cours connu (`PriceBook.first_usd`) ; titre sans aucun cours :
   valorisé au montant déclaré net achats − ventes (`basis = declared`, coût inconnu → exclu de la performance).
 - Profil `activity` dont le portefeuille reconstitué est valorisé (Trump, Pelosi) : KPI de valorisation/performance
@@ -101,11 +107,12 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
 - **Gratuit** : opérations des `FREE_HISTORY_DAYS`=30 derniers jours seulement (`history_cutoff` : les plus anciennes
   ne sont **jamais envoyées**, seulement leur nombre `locked` → lignes floutées factices côté UI), `FREE_POSITIONS`=10
   lignes de portefeuille (reste agrégé `locked_value_usd`), dernière photo 13F/HATVP seulement. Agrégats (KPI de flux,
-  graphique mensuel, secteurs) visibles par tous.
+  graphique mensuel, secteurs) visibles par tous. Courbe de performance : rendement brut **1 an** sans indice ni
+  mode ajusté (`locked: true`, ces champs ne sont jamais envoyés ; 3 / 5 ans → 402).
 - **Pro** (sinon HTTP 402 `{"code": "pro_required"}`) : historique complet, `/persons/{slug}/export.csv`
   (`kind=positions|transactions`, cellules neutralisées contre l'injection de formules), `/persons/{slug}/performance`
-  (portefeuille actuel rétropolé à poids fixes vs indice `benchmark_prices`, base 100, `rebased_index`),
-  courbe : indice `benchmark_prices` (tâche `benchmarks_job` au démarrage puis toutes les 6 h, indépendante du pipeline),
+  sur 1 / 3 / 5 ans (déclarations rejouées, sans délai par défaut + bascule « Ajusté au délai »), indice : S&P 500 /
+  CAC 40 en tête, défaut selon le pays de la personne (`DEFAULT_BENCH`), source : indice `benchmark_prices` (tâche `benchmarks_job` au démarrage puis toutes les 6 h, indépendante du pipeline),
   sinon ETF qui le réplique (`BENCHMARK_ETFS`, SPY…), sinon message « indice pas encore chargé » (`benchmark_source`) ;
   `/insiders` (Form 4 / BaFin / CNMV / AMF par secteur + consensus = ≥ 2 dirigeants acheteurs sans vente nette),
   alertes `/auth/alerts` (e-mail SMTP, webhook Discord restreint à discord.com + test, SMS Twilio ; envoi par
@@ -188,10 +195,11 @@ Migrations appliquées :
 | 008_user_avatars | photos des utilisateurs, `data_sm` |
 | 009_open_market | `is_planned`, `open_market` (calculée), alertes `only_open_market` |
 | 010_convergence | `convergence_scores`, alertes `min_convergence` |
+| 011_perf_3y | `person_stats.perf_3y` |
 
-La prochaine migration est la 011.
+La prochaine migration est la 012.
 
-État des tests : 46 tests unitaires (collector + market) et 24 tests d'intégration, tous verts.
+État des tests : 48 tests unitaires (collector + market) et 24 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
 - vrai paiement : webhook du prestataire → `users.plan`, puis `BILLING_MODE` ≠ simulation ;
@@ -314,6 +322,8 @@ pytest tests/integration/test_pipeline.py::test_<nom> -x   # nécessite postgres
 - Playwright : l'en-tête contient un champ de recherche, viser le formulaire par `main form input` ; prévoir des
   expressions FR|EN dans les sélecteurs par nom.
 - Un abonné Pro ne peut plus repasser en gratuit par l'API : pour tester un retour au gratuit, modifier `users.plan` en base.
+- Playwright : chaque script se connecte (`/auth/login`) ; après une dizaine d'exécutions la limitation des tentatives
+  (en mémoire) renvoie une erreur et la page s'affiche en **gratuit** → redémarrer auth avant de reprendre des captures.
 - Playwright + compte `admin` : la langue est enregistrée **côté serveur** à chaque bascule FR/EN ; un script qui bascule
   doit revenir à la langue de départ, sinon la session suivante démarre dans l'autre langue.
 - Docker Hub peut répondre 429 (images de base) : lancer alors api / auth en `uvicorn` (ports 8000 / 8001), une petite

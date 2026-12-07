@@ -303,11 +303,11 @@ def activity_stats(txs: list[Tx], book: PriceBook) -> dict:
     return out
 
 
-PERIODS = {"1m": 30, "1y": 365, "5y": 1826}
+PERIODS = {"1m": 30, "1y": 365, "3y": 1096, "5y": 1826}
 
 
 def period_returns(positions: list[Position], book: PriceBook, today: date, min_coverage: float = 50.0) -> dict:
-    """Performance du portefeuille ACTUEL sur 1 mois / 1 an / 5 ans (achat-conservation, poids d'aujourd'hui).
+    """Performance du portefeuille ACTUEL sur 1 mois / 1 an / 3 ans / 5 ans (achat-conservation, poids d'aujourd'hui).
 
     Chaque ligne cotée contribue au prorata de sa valeur actuelle : rendement = sum(w * P_fin / P_debut) / sum(w) - 1,
     en devise de cotation (comme un indice). Une ligne sans cours au début de la période est ignorée ; si les lignes

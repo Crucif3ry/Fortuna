@@ -36,6 +36,7 @@ export interface PersonSummary {
   has_floor_values: boolean;
   perf_1m: number | null;
   perf_1y: number | null;
+  perf_3y: number | null;
   perf_5y: number | null;
   perf_coverage_pct: number | null;
 }
@@ -311,17 +312,26 @@ export interface TxResult extends Paged<Transaction> {
   history_days: number | null;
 }
 
+/** Déclarations rejouées : `portfolio` = sans délai (jour de l'opération), `delayed` = jour de la publication.
+ *  Gratuit (`locked`) : 1 an brut, ni indice ni courbe ajustée au délai. */
 export interface Performance {
   period: "1y" | "3y" | "5y";
-  benchmark: string;
-  benchmark_label: string;
-  benchmarks: Record<string, string>;
-  points: { date: string; portfolio: number | null; benchmark: number | null }[];
+  points: { date: string; portfolio: number | null; delayed: number | null; benchmark: number | null }[];
+  started: string | null;
   portfolio_return_pct: number | null;
-  benchmark_return_pct: number | null;
-  excess_pct: number | null;
   coverage_pct: number;
-  benchmark_source: string | null;
+  method: "replay";
+  locked: boolean;
+  benchmark?: string;
+  benchmark_label?: string;
+  benchmarks?: Record<string, string>;
+  benchmark_return_pct?: number | null;
+  excess_pct?: number | null;
+  benchmark_source?: string | null;
+  delayed_return_pct?: number | null;
+  delay_gap_pts?: number | null;
+  delayed_excess_pct?: number | null;
+  median_delay_days?: number | null;
 }
 
 export interface Insiders {

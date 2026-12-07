@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 import io
-from bisect import bisect_right
 from datetime import date, timedelta
 from typing import Literal
 
@@ -14,6 +13,7 @@ from fortuna_common.access import FREE_HISTORY_DAYS, FREE_POSITIONS, Viewer, res
 from fortuna_common.db import fetch_all, fetch_one, get_engine
 from fortuna_common.logs import setup_logging
 from fortuna_common.pea import pea_eligible
+from fortuna_common.replay import Event, aligned, replay_index, total_return
 
 setup_logging()
 app = FastAPI(title="Fortuna API", version="1.0", root_path="/api", docs_url="/docs", openapi_url="/openapi.json")
@@ -106,7 +106,7 @@ PERSON_COLS = f"""p.id, p.slug, p.full_name, p.category, p.country, p.role, p.or
     COALESCE(s.buy_volume_usd, 0)::float AS buy_volume_usd, COALESCE(s.sell_volume_usd, 0)::float AS sell_volume_usd,
     s.first_activity, COALESCE(s.n_declared_holdings, 0) AS n_declared_holdings,
     COALESCE(s.profile_kind, 'empty') AS profile_kind, COALESCE(s.has_floor_values, FALSE) AS has_floor_values,
-    s.perf_1m::float AS perf_1m, s.perf_1y::float AS perf_1y, s.perf_5y::float AS perf_5y,
+    s.perf_1m::float AS perf_1m, s.perf_1y::float AS perf_1y, s.perf_3y::float AS perf_3y, s.perf_5y::float AS perf_5y,
     s.perf_coverage_pct::float AS perf_coverage_pct"""
 
 NAME_MATCH = """(f_unaccent(lower(p.full_name)) LIKE '%' || f_unaccent(lower(:q)) || '%'
@@ -151,7 +151,7 @@ def list_persons(
     q: str | None = Query(None, max_length=100),
     country: Country | None = None,
     category: Category | None = None,
-    sort: Literal["value", "perf", "perf_1m", "perf_1y", "perf_5y", "activity", "name", "volume"] = "value",
+    sort: Literal["value", "perf", "perf_1m", "perf_1y", "perf_3y", "perf_5y", "activity", "name", "volume"] = "value",
     limit: int = Query(30, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ):
@@ -170,6 +170,7 @@ def list_persons(
         "perf": "s.perf_pct DESC NULLS LAST, p.full_name",
         "perf_1m": "s.perf_1m DESC NULLS LAST, p.full_name",
         "perf_1y": "s.perf_1y DESC NULLS LAST, p.full_name",
+        "perf_3y": "s.perf_3y DESC NULLS LAST, p.full_name",
         "perf_5y": "s.perf_5y DESC NULLS LAST, p.full_name",
         "activity": "s.last_activity DESC NULLS LAST, p.full_name",
         "name": "p.full_name",
@@ -522,86 +523,164 @@ DEFAULT_BENCH = {"US": "^GSPC", "FR": "^FCHI", "DE": "^GDAXI", "GB": "^FTSE", "E
 PERIODS = {"1y": 365, "3y": 3 * 365, "5y": 5 * 365}
 
 
-def rebased_index(dates: list[date], series: dict[int, list[tuple[date, float]]], weights: dict[int, float],
-                  start: date, tolerance: int = 10) -> tuple[list[float | None], float]:
-    """Indice base 100 d'un panier à poids fixes (portefeuille actuel rétropolé, achat-conservation).
-    Une ligne n'entre que si elle a un cours dans les `tolerance` jours suivant `start` ; les poids sont
-    renormalisés sur ces lignes. Retourne (valeurs alignées sur `dates`, part du portefeuille couverte en %)."""
-    total_w = sum(weights.values()) or 1.0
-    usable = {}
-    for sid, pts in series.items():
-        if not pts or sid not in weights:
-            continue
-        first_d, first_c = pts[0]
-        if first_d <= start + timedelta(days=tolerance) and first_c > 0:
-            usable[sid] = ([d for d, _ in pts], [c for _, c in pts], first_c)
-    w = sum(weights[s] for s in usable)
-    if not usable or w <= 0:
-        return [None] * len(dates), 0.0
-    out: list[float | None] = []
-    for d in dates:
-        acc = 0.0
-        for sid, (ds, cs, base) in usable.items():
-            i = bisect_right(ds, d) - 1
-            acc += weights[sid] / w * ((cs[i] if i >= 0 else base) / base)
-        out.append(acc * 100)
-    return out, w / total_w * 100
-
-
 # ETF répliquant chaque indice : secours si l'indice lui-même n'a pas (encore) de cours
 BENCHMARK_ETFS = {"^GSPC": ("SPY", "VOO", "IVV"), "^FCHI": ("CAC.PA", "C40.PA"), "^GDAXI": ("EXS1.DE",),
                   "^FTSE": ("ISF.L",), "^IBEX": ("LYXIB.MC",), "^GSPTSE": ("XIU.TO",), "FTSEMIB.MI": ("IMIB.MI",)}
 
 
-@app.get("/persons/{slug}/performance")
-def performance(slug: str, period: Literal["1y", "3y", "5y"] = "1y", benchmark: str | None = Query(None, max_length=12),
-                conn: Connection = Depends(db), v: Viewer = Depends(require_pro)):
-    """Surperformance : portefeuille actuel (poids d'aujourd'hui, rétropolé) contre un indice de référence."""
-    p = _person(conn, slug)
-    bench = benchmark if benchmark in BENCHMARKS else DEFAULT_BENCH.get(p["country"], "^GSPC")
-    start = date.today() - timedelta(days=PERIODS[period])
-    pos = _positions(conn, p["id"])
-    weights = {r["security_id"]: r["value_usd"] for r in pos if r["value_usd"] and not r["is_floor"]}
+ACQUIRE = ("BUY", "GRANT", "EXERCISE")
+DISPOSE = ("SELL", "GIFT")
+
+
+def _replay_events(conn: Connection, pid: int, fx: dict[str, float]) -> tuple[list[Event], list[Event]]:
+    """Déclarations d'une personne en événements de rejeu : (théoriques, atteignables).
+    Théorique = date de l'opération / date d'arrêté de la photo ; atteignable = date de publication (`filed_date`).
+    Quantités ramenées à la base actuelle (splits) ; sans quantité : montant déclaré ÷ cours du jour."""
+    usd = lambda cur: fx.get(cur, 1.0 if cur == "USD" else 0.0)  # noqa: E731
+    split = """COALESCE((SELECT exp(sum(ln(sp.ratio))) FROM splits sp
+                         WHERE sp.security_id = {t}.security_id AND sp.date > {d} AND sp.ratio > 0), 1)::float"""
+    px = """(SELECT pr.close FROM prices pr WHERE pr.security_id = {t}.security_id
+             ORDER BY pr.date <= {d} DESC, abs(pr.date - {d}) LIMIT 1)::float"""
+    theo: list[Event] = []
+    late: list[Event] = []
+    for r in fetch_all(conn, f"""
+        SELECT t.security_id, t.tx_date, COALESCE(t.filed_date, t.tx_date) AS filed, t.tx_type, t.source,
+               t.shares::float AS shares, t.amount::float AS amount, t.currency, s.currency AS sec_currency,
+               t.shares_after::float AS shares_after, t.ownership, t.raw->>'nature' AS nature,
+               (t.raw->>'acquired')::boolean AS acquired, {split.format(t="t", d="t.tx_date")} AS f,
+               CASE WHEN t.shares IS NULL THEN {px.format(t="t", d="t.tx_date")} END AS px
+        FROM transactions t JOIN securities s ON s.id = t.security_id
+        WHERE t.person_id = :p ORDER BY t.tx_date, t.id""", p=pid):
+        sign = 1 if r["tx_type"] in ACQUIRE else -1 if r["tx_type"] in DISPOSE else \
+            {True: 1, False: -1}.get(r["acquired"], 0)
+        if r["shares"]:
+            q = r["shares"] * r["f"]
+        elif r["amount"] and r["px"] and usd(r["sec_currency"]):
+            q = r["amount"] * usd(r["currency"]) / (r["px"] * usd(r["sec_currency"]))
+        else:
+            q = 0.0
+        key = "tx"
+        if r["source"] == "sec_form4":
+            key = "f4:" + (r["ownership"] or "").strip().upper() + "|" + " ".join((r["nature"] or "").lower().split())
+        if r["shares_after"] is not None:
+            kind, qty = "set", r["shares_after"] * r["f"]
+        elif sign and q:
+            kind, qty = "delta", sign * q
+        else:
+            continue
+        theo.append(Event(r["tx_date"], kind, key, r["security_id"], qty))
+        late.append(Event(r["filed"], kind, key, r["security_id"], qty))
+    snaps: dict[tuple[str, date], dict] = {}
+    for r in fetch_all(conn, f"""
+        SELECT h.source, h.as_of_date, h.filed_date, h.security_id, h.shares::float AS shares, h.value::float AS value,
+               h.currency, s.currency AS sec_currency, {split.format(t="h", d="h.as_of_date")} AS f,
+               CASE WHEN h.shares IS NULL THEN {px.format(t="h", d="h.as_of_date")} END AS px
+        FROM holdings h LEFT JOIN securities s ON s.id = h.security_id
+        WHERE h.person_id = :p AND NOT COALESCE((h.raw->>'min_value')::boolean, FALSE)""", p=pid):
+        snap = snaps.setdefault((r["source"], r["as_of_date"]), {"filed": r["filed_date"], "book": {}})
+        snap["filed"] = max(filter(None, (snap["filed"], r["filed_date"])), default=None)
+        if r["security_id"] is None:
+            continue
+        if r["shares"]:
+            q = r["shares"] * r["f"]
+        elif r["value"] and r["px"] and usd(r["sec_currency"]):
+            q = r["value"] * usd(r["currency"]) / (r["px"] * usd(r["sec_currency"]))  # prix implicite (HATVP)
+        else:
+            continue
+        snap["book"][r["security_id"]] = snap["book"].get(r["security_id"], 0.0) + q
+    for (source, as_of), snap in snaps.items():
+        theo.append(Event(as_of, "snapshot", "snap:" + source, book=snap["book"]))
+        late.append(Event(snap["filed"] or as_of, "snapshot", "snap:" + source, book=snap["book"]))
+    return theo, late
+
+
+def _benchmark_points(conn: Connection, bench: str, start: date) -> tuple[list[tuple[date, float]], str | None]:
     bpts = [(r["date"], r["close"]) for r in fetch_all(conn, """
         SELECT date, close::float FROM benchmark_prices WHERE symbol=:s AND date >= :d ORDER BY date""", s=bench, d=start)]
-    bench_source = "index" if bpts else None
-    if len(bpts) < 2:
-        # indice pas encore chargé (ou fournisseur bloqué) : ETF qui le réplique, s'il a des cours dans la base
-        for etf in BENCHMARK_ETFS.get(bench, ()):
-            rows = fetch_all(conn, """SELECT pr.date, pr.close::float AS close FROM prices pr
-                                      JOIN securities s ON s.id = pr.security_id
-                                      WHERE s.market_symbol = :m AND pr.date >= :d ORDER BY pr.date""", m=etf, d=start)
-            if len(rows) >= 2:
-                bpts, bench_source = [(r["date"], r["close"]) for r in rows], f"etf:{etf}"
-                break
-        else:
-            bpts, bench_source = [], None
-    rows = fetch_all(conn, """SELECT security_id, date, close::float FROM prices
-                              WHERE security_id = ANY(:ids) AND date >= :d ORDER BY security_id, date""",
-                     ids=list(weights) or [0], d=start)
+    if len(bpts) >= 2:
+        return bpts, "index"
+    # indice pas encore chargé (ou fournisseur bloqué) : ETF qui le réplique, s'il a des cours dans la base
+    for etf in BENCHMARK_ETFS.get(bench, ()):
+        rows = fetch_all(conn, """SELECT pr.date, pr.close::float AS close FROM prices pr
+                                  JOIN securities s ON s.id = pr.security_id
+                                  WHERE s.market_symbol = :m AND pr.date >= :d ORDER BY pr.date""", m=etf, d=start)
+        if len(rows) >= 2:
+            return [(r["date"], r["close"]) for r in rows], f"etf:{etf}"
+    return [], None
+
+
+@app.get("/persons/{slug}/performance")
+def performance(slug: str, period: Literal["1y", "3y", "5y"] = "1y", benchmark: str | None = Query(None, max_length=12),
+                conn: Connection = Depends(db), v: Viewer = Depends(viewer)):
+    """Courbe de performance des déclarations rejouées (fortuna_common/replay.py), base 100.
+
+    `portfolio` = théorique (opérations exécutées le jour où elles ont eu lieu), `delayed` = atteignable (exécutées
+    le jour de leur publication légale), `benchmark` = indice recalé sur le même point de départ.
+    Gratuit : rendement brut sur 1 an seulement, sans indice ni mode ajusté au délai (le reste n'est jamais envoyé)."""
+    if not v.pro and period != "1y":
+        raise HTTPException(402, {"code": "pro_required", "message": "Courbes 3 et 5 ans réservées au plan Pro"})
+    p = _person(conn, slug)
+    start = date.today() - timedelta(days=PERIODS[period])
+    fx = {r["currency"]: r["rate_usd"] for r in fetch_all(conn, """
+        SELECT DISTINCT ON (currency) currency, rate_usd::float AS rate_usd FROM fx_rates ORDER BY currency, date DESC""")}
+    fx["USD"] = 1.0
+    theo_ev, late_ev = _replay_events(conn, p["id"], fx)
+    sids = sorted({e.security_id for e in theo_ev if e.security_id} | {s for e in theo_ev for s in e.book})
+    rows = fetch_all(conn, """SELECT pr.security_id, pr.date, (pr.close * COALESCE(f.rate_usd, 1))::float AS close
+                              FROM prices pr JOIN securities s ON s.id = pr.security_id
+                              LEFT JOIN LATERAL (SELECT rate_usd FROM fx_rates WHERE currency = s.currency
+                                                 ORDER BY date DESC LIMIT 1) f ON s.currency <> 'USD'
+                              WHERE pr.security_id = ANY(:ids) AND pr.date >= :d ORDER BY pr.security_id, pr.date""",
+                     ids=sids or [0], d=start - timedelta(days=15))
     series: dict[int, list[tuple[date, float]]] = {}
     for r in rows:
         series.setdefault(r["security_id"], []).append((r["date"], r["close"]))
-    # axe : dates de l'indice (sinon jours ouvrés des cours), échantillonnées à la semaine au-delà d'un an
-    axis = [d for d, _ in bpts] or sorted({d for pts in series.values() for d, _ in pts})
-    if period != "1y":
-        axis = [d for i, d in enumerate(axis) if i % 5 == 0 or i == len(axis) - 1]
-    port, coverage = rebased_index(axis, series, weights, start)
+    # indice : sert aussi d'axe des séances pour le gratuit, mais ses valeurs ne sont envoyées qu'au Pro
+    bench = (benchmark if v.pro and benchmark in BENCHMARKS else None) or DEFAULT_BENCH.get(p["country"], "^GSPC")
+    bpts, bench_source = _benchmark_points(conn, bench, start)
+    # axe quotidien : séances de l'indice et des titres (cours reportés les jours fériés d'une place) ;
+    # échantillonné à la semaine en sortie au-delà d'un an
+    axis = sorted({d for d, _ in bpts or []} | {d for pts in series.values() for d, _ in pts if d >= start})
+    aligned_px = {sid: aligned(axis, pts) for sid, pts in series.items()}
+    theo, started = replay_index(axis, aligned_px, theo_ev)
+    late, _ = replay_index(axis, aligned_px, late_ev, cash_from=started) if v.pro else ([], None)
     bvals: list[float | None] = []
-    if bpts:
-        bd, bc = [d for d, _ in bpts], [c for _, c in bpts]
-        bvals = [bc[max(bisect_right(bd, d) - 1, 0)] / bc[0] * 100 for d in axis]
-    points = [{"date": d, "portfolio": None if pv is None else round(pv, 2),
-               "benchmark": round(bvals[i], 2) if bvals else None} for i, (d, pv) in enumerate(zip(axis, port))]
-    last_p = next((x["portfolio"] for x in reversed(points) if x["portfolio"] is not None), None)
-    last_b = next((x["benchmark"] for x in reversed(points) if x["benchmark"] is not None), None)
-    pr = None if last_p is None else last_p - 100
-    br = None if last_b is None else last_b - 100
-    return {"period": period, "benchmark": bench, "benchmark_label": BENCHMARKS[bench], "benchmarks": BENCHMARKS,
-            "points": points, "portfolio_return_pct": pr, "benchmark_return_pct": br,
-            "excess_pct": None if pr is None or br is None else pr - br, "coverage_pct": coverage,
-            "benchmark_source": bench_source,
-            "method": "current_holdings_buy_and_hold"}
+    if v.pro and bpts and started:
+        b = aligned(axis, bpts)
+        # recalé sur le départ du portefeuille, ou sur son premier cours si l'indice commence plus tard
+        base = next((x for d, x in zip(axis, b) if d >= started and x), None)
+        bvals = [None if d < started or x is None or not base else x / base * 100 for d, x in zip(axis, b)]
+    keep = range(len(axis)) if period == "1y" else [i for i in range(len(axis)) if i % 5 == 0 or i == len(axis) - 1]
+    r2 = lambda x: None if x is None else round(x, 2)  # noqa: E731
+    points = [{"date": axis[i], "portfolio": r2(theo[i]), "delayed": r2(late[i]) if late else None,
+               "benchmark": r2(bvals[i]) if bvals else None} for i in keep]
+    pr, lr, br = total_return(theo), total_return(late) if late else None, total_return(bvals)
+    # couverture : part du portefeuille actuel dont les cours couvrent la période
+    pos = _positions(conn, p["id"])
+    weights = {r["security_id"]: r["value_usd"] for r in pos if r["value_usd"] and not r["is_floor"]}
+    covered = sum(w for sid, w in weights.items() if series.get(sid) and series[sid][0][0] <= start + timedelta(days=10))
+    out = {"period": period, "points": points, "started": started, "portfolio_return_pct": pr,
+           "coverage_pct": covered / sum(weights.values()) * 100 if weights else 0.0,
+           "method": "replay", "locked": not v.pro}
+    if v.pro:
+        out |= {"benchmark": bench, "benchmark_label": BENCHMARKS[bench], "benchmarks": BENCHMARKS,
+                "benchmark_return_pct": br, "excess_pct": None if pr is None or br is None else pr - br,
+                "benchmark_source": bench_source, "delayed_return_pct": lr,
+                "delay_gap_pts": None if pr is None or lr is None else lr - pr,
+                "delayed_excess_pct": None if lr is None or br is None else lr - br,
+                "median_delay_days": _median_delay(conn, p["id"])}
+    return out
+
+
+def _median_delay(conn: Connection, pid: int) -> int | None:
+    """Délai médian de publication (jours entre l'opération et son dépôt, ou entre l'arrêté et le dépôt d'une photo)."""
+    row = fetch_one(conn, """
+        SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY lag)::float AS m FROM (
+            SELECT filed_date - tx_date AS lag FROM transactions WHERE person_id = :p AND filed_date IS NOT NULL
+            UNION ALL
+            SELECT DISTINCT ON (source, as_of_date) filed_date - as_of_date FROM holdings
+            WHERE person_id = :p AND filed_date IS NOT NULL) x WHERE lag >= 0""", p=pid)
+    return None if not row or row["m"] is None else round(row["m"])
 
 
 INSIDER_SOURCES = ("sec_form4", "de_bafin", "es_cnmv", "fr_amf")

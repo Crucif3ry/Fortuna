@@ -11,9 +11,9 @@ import { useSession } from "../session";
 type CountryF = "ALL" | Country;
 type CategoryF = "ALL" | "politician" | "investor" | "executive";
 type SortF = "value" | "perf" | "activity" | "volume";
-type PeriodF = "total" | "1m" | "1y" | "5y";
+type PeriodF = "total" | "1m" | "1y" | "3y" | "5y";
 
-/** Performance affichée selon la période choisie (depuis l'achat, ou portefeuille actuel sur 1 mois / 1 an / 5 ans). */
+/** Performance affichée selon la période choisie (depuis l'achat, ou portefeuille actuel sur 1 mois / 1 an / 3 ans / 5 ans). */
 export function periodPerf(p: PersonSummary, period: PeriodF): number | null {
   return period === "total" ? p.perf_pct : p[`perf_${period}`];
 }
@@ -201,7 +201,7 @@ export function Home() {
             label={t("period.label")}
             value={period}
             onChange={setPeriod}
-            options={(["1m", "1y", "5y", "total"] as const).map((v) => ({ value: v, label: <Tw k={`period.${v}`} /> }))}
+            options={(["1m", "1y", "3y", "5y", "total"] as const).map((v) => ({ value: v, label: <Tw k={`period.${v}`} /> }))}
           />
         </div>
       </div>

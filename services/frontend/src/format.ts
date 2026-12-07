@@ -55,6 +55,13 @@ export function fmtPct(lang: Lang, v: number | null | undefined, digits = 1) {
   return `${v > 0 ? "+" : ""}${s}${lang === "fr" ? " %" : "%"}`;
 }
 
+/** Écart en points de pourcentage : « +4,2 pts » / « +4.2 pts ». */
+export function fmtPts(lang: Lang, v: number | null | undefined) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  const s = v.toLocaleString(LOCALE[lang], { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  return `${v > 0 ? "+" : ""}${s}\u00a0pts`;
+}
+
 export function fmtNumber(lang: Lang, v: number | null | undefined, digits = 0) {
   if (v === null || v === undefined) return "—";
   return v.toLocaleString(LOCALE[lang], { maximumFractionDigits: digits });

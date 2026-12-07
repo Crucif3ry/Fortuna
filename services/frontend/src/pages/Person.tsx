@@ -11,7 +11,7 @@ import {
   type UnlistedHolding,
 } from "../api";
 import { ActivityChart, FlowBars, PerformanceChart, PortfolioPie, SectorBars } from "../components/charts";
-import { AlertButton, ExportMenu, LockedRows, ProBadge, ProTeaser } from "../components/pro";
+import { AlertButton, ExportMenu, LockedRows, ProBadge } from "../components/pro";
 import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, PeaBadge, TxBadge, TxFlags, Tw } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { orgLabel, roleLabel, sectorLabel } from "../i18n";
@@ -97,13 +97,14 @@ export function PersonPage() {
       tone={perfClass(person.perf_1y)}
       sub={
         <>
-          {t("period.1m")} <span className={perfClass(person.perf_1m)}>{fmtPct(lang, person.perf_1m)}</span> · {t("period.5y")}{" "}
+          {t("period.1m")} <span className={perfClass(person.perf_1m)}>{fmtPct(lang, person.perf_1m)}</span> · {t("period.3y")}{" "}
+          <span className={perfClass(person.perf_3y)}>{fmtPct(lang, person.perf_3y)}</span> · {t("period.5y")}{" "}
           <span className={perfClass(person.perf_5y)}>{fmtPct(lang, person.perf_5y)}</span>
         </>
       }
     />
   );
-  const hasPeriodPerf = person.perf_1m !== null || person.perf_1y !== null || person.perf_5y !== null;
+  const hasPeriodPerf = person.perf_1m !== null || person.perf_1y !== null || person.perf_3y !== null || person.perf_5y !== null;
 
   const flowKpis = (
     <>
@@ -150,7 +151,7 @@ export function PersonPage() {
             </button>
           ) : (
             <Link to="/connexion" className="btn btn-ghost">
-              {t("person.loginToFollow")}
+              <Tw k="person.loginToFollow" />
             </Link>
           )}
         </div>
@@ -291,7 +292,9 @@ export function PersonPage() {
             <PerformanceChart slug={person.slug} />
           </Card>
         ) : (
-          <ProTeaser title={t("perf.title")} text={t("perf.teaser")} />
+          <Card title={t("perf.titleFree")} subtitle={t("perf.subtitleFree")}>
+            <PerformanceChart slug={person.slug} />
+          </Card>
         ))}
 
       {positions && positions.length > 0 && (

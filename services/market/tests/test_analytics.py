@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -259,3 +259,38 @@ def test_pea_eligibility_rule():
     assert not pea_eligible("GB00B03MLX29")        # Royaume-Uni : hors UE
     assert not pea_eligible("IE00B5BMR087", name="iShares Core S&P 500 UCITS ETF")  # fonds : hors règle
     assert pea_eligible(None, "ES") and not pea_eligible(None, "US") and not pea_eligible(None, None)
+
+
+def test_replay_theoretical_vs_delayed():
+    """Rejeu des déclarations : exécution au jour de l'opération contre au jour de la publication."""
+    from fortuna_common.replay import Event, aligned, replay_index, total_return
+
+    d = [date(2026, 1, 5) + timedelta(days=i) for i in range(5)]
+    prices = {1: aligned(d, [(x, 100.0 + 10 * i) for i, x in enumerate(d)])}  # 100 → 140
+    theo, started = replay_index(d, prices, [Event(d[1], "delta", "tx", 1, 10)])
+    assert theo[0] is None and started == d[1]
+    assert theo[1] == 100 and abs(theo[4] - 140 / 110 * 100) < 1e-9
+    late, _ = replay_index(d, prices, [Event(d[3], "delta", "tx", 1, 10)], cash_from=started)
+    assert late[1:4] == [100.0, 100.0, 100.0]  # en liquidités jusqu'à la publication
+    assert abs(late[4] - 140 / 130 * 100) < 1e-9
+    assert total_return(late) - total_return(theo) < -19  # le délai coûte ~20 points ici
+    # vente supérieure à la détention : bornée à zéro, la courbe reste plate ensuite
+    flat, _ = replay_index(d, prices, [Event(d[0], "delta", "tx", 1, 5), Event(d[2], "delta", "tx", 1, -50)])
+    assert flat[3] == flat[4]
+
+
+def test_replay_snapshots_and_set():
+    """Photo de portefeuille : un titre absent de la photo suivante est soldé ; Form 4 : shares_after remplace."""
+    from fortuna_common.replay import Event, aligned, replay_index
+
+    d = [date(2026, 3, 2) + timedelta(days=i) for i in range(4)]
+    prices = {1: aligned(d, [(d[0], 10.0), (d[1], 20.0), (d[2], 20.0), (d[3], 40.0)]),
+              2: aligned(d, [(d[0], 50.0), (d[1], 50.0), (d[2], 100.0), (d[3], 100.0)])}
+    ev = [Event(d[0], "snapshot", "snap:sec_13f", book={1: 5, 2: 1}),   # 50 $ + 50 $
+          Event(d[1], "snapshot", "snap:sec_13f", book={2: 3})]         # titre 1 soldé
+    vals, _ = replay_index(d, prices, ev)
+    assert vals[1] == 150.0           # titre 1 double (moitié du portefeuille) : +50 %
+    assert vals[2] == 300.0           # seul le titre 2 reste, il double
+    assert vals[3] == 300.0           # la hausse du titre 1 ne compte plus
+    s, _ = replay_index(d, prices, [Event(d[0], "set", "f4", 1, 10), Event(d[0], "set", "f4", 1, 4)])
+    assert s[3] == 400.0
