@@ -10,7 +10,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Res
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection
 
-from fortuna_common.access import FREE_HISTORY_DAYS, FREE_POSITIONS, Viewer, resolve_viewer
+from fortuna_common.access import (FREE_HISTORY_DAYS, FREE_POSITIONS, FREE_PROFILES, QuotaExceeded, Viewer,
+                                   count_api_call, free_profile_ids, resolve_viewer)
 from fortuna_common.db import fetch_all, fetch_one, get_engine
 from fortuna_common.logs import setup_logging
 from fortuna_common.pea import pea_eligible
@@ -79,10 +80,16 @@ def db():
         yield conn
 
 
-def viewer(conn: Connection = Depends(db), authorization: str | None = Header(None),
+def viewer(response: Response, conn: Connection = Depends(db), authorization: str | None = Header(None),
            x_api_key: str | None = Header(None)) -> Viewer:
     v = resolve_viewer(conn, authorization, x_api_key)
-    conn.commit()  # last_used_at de la clé API
+    if v.key_id is not None:  # clé API Business : quotas (par minute et par mois), en-têtes X-RateLimit-*
+        try:
+            response.headers.update(count_api_call(conn, v.key_id, v.user_id))
+        except QuotaExceeded as e:
+            conn.commit()
+            raise HTTPException(429, {"code": e.code, "message": e.message}, headers=e.headers)
+    conn.commit()  # last_used_at et compteurs de la clé API
     return v
 
 
@@ -92,6 +99,26 @@ def require_pro(v: Viewer = Depends(viewer)) -> Viewer:
     return v
 
 
+def require_business(v: Viewer = Depends(viewer)) -> Viewer:
+    if not v.business:
+        raise HTTPException(402, {"code": "business_required", "message": "Fonction réservée au plan Business"})
+    return v
+
+
+def free_ids(conn: Connection, v: Viewer) -> set[int] | None:
+    """Gratuit : identifiants du Top 10 (fiches complètes) ; None = toutes les fiches (Pro / Business)."""
+    return None if v.pro else free_profile_ids(conn)
+
+
+def check_profile(conn: Connection, p: dict, v: Viewer) -> dict:
+    """Données détaillées d'une fiche hors Top 10 : HTTP 402 en gratuit (jamais envoyées)."""
+    ids = free_ids(conn, v)
+    if ids is not None and p["id"] not in ids:
+        raise HTTPException(402, {"code": "profile_locked",
+                                  "message": f"Le plan gratuit donne accès au Top {FREE_PROFILES} des personnalités"})
+    return p
+
+
 def history_cutoff(v: Viewer) -> date | None:
     """Plan gratuit : opérations des 30 derniers jours seulement (les plus anciennes ne sont pas envoyées)."""
     return None if v.pro else date.today() - timedelta(days=FREE_HISTORY_DAYS)
@@ -99,7 +126,8 @@ def history_cutoff(v: Viewer) -> date | None:
 
 @app.get("/plan")
 def plan(v: Viewer = Depends(viewer)):
-    return {"plan": v.plan, "via": v.via, "free_history_days": FREE_HISTORY_DAYS, "free_positions": FREE_POSITIONS}
+    return {"plan": v.plan, "via": v.via, "free_history_days": FREE_HISTORY_DAYS, "free_positions": FREE_POSITIONS,
+            "free_profiles": FREE_PROFILES}
 
 
 # URL versionnée (date de mise en cache) : le navigateur et nginx la gardent un an sans revalider
@@ -127,12 +155,13 @@ SEC_MATCH = """(upper(s.ticker) = upper(:q) OR upper(s.market_symbol) = upper(:q
                 OR f_unaccent(lower(s.name)) LIKE '%' || f_unaccent(lower(:q)) || '%')"""
 
 
-def _person(conn: Connection, slug: str) -> dict:
+def _person(conn: Connection, slug: str, v: Viewer | None = None) -> dict:
+    """Fiche d'une personne ; avec `v`, refuse (402) les données détaillées d'une fiche hors Top 10 en gratuit."""
     p = fetch_one(conn, f"SELECT {PERSON_COLS} FROM persons p LEFT JOIN person_stats s ON s.person_id=p.id "
                         "WHERE p.slug=:slug", slug=slug)
     if not p:
         raise HTTPException(404, "Personne introuvable")
-    return p
+    return check_profile(conn, p, v) if v is not None else p
 
 
 @app.get("/health")
@@ -164,6 +193,7 @@ def list_persons(
     sort: Literal["value", "perf", "perf_1m", "perf_1y", "perf_3y", "perf_5y", "activity", "name", "volume"] = "value",
     limit: int = Query(30, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    v: Viewer = Depends(viewer),
 ):
     where, params = ["TRUE"], {"limit": limit, "offset": offset}
     if q:
@@ -192,13 +222,24 @@ def list_persons(
     rows = fetch_all(conn, f"""SELECT {PERSON_COLS} FROM persons p LEFT JOIN person_stats s ON s.person_id = p.id
                                WHERE {w} ORDER BY {order} LIMIT :limit OFFSET :offset""", **params)
     total = fetch_one(conn, f"SELECT count(*)::int AS n FROM persons p WHERE {w}",
-                      **{k: v for k, v in params.items() if k not in ("limit", "offset")})["n"]
-    return {"total": total, "items": rows}
+                      **{k: x for k, x in params.items() if k not in ("limit", "offset")})["n"]
+    ids = free_ids(conn, v)
+    for r in rows:  # gratuit : les fiches hors Top 10 sont listées, mais verrouillées
+        r["locked"] = ids is not None and r["id"] not in ids
+    return {"total": total, "items": rows, "free_profiles": FREE_PROFILES if ids is not None else None}
 
 
 @app.get("/persons/{slug}")
-def get_person(slug: str, conn: Connection = Depends(db)):
+def get_person(slug: str, conn: Connection = Depends(db), v: Viewer = Depends(viewer)):
     p = _person(conn, slug)
+    ids = free_ids(conn, v)
+    p["locked"] = ids is not None and p["id"] not in ids
+    if p["locked"]:
+        # fiche hors Top 10 en gratuit : identité et compteurs seulement (ni valorisation ni performance)
+        for k in ("total_value_usd", "total_cost_usd", "unrealized_usd", "realized_usd", "unlisted_value_usd",
+                  "buy_volume_usd", "sell_volume_usd", "perf_pct", "perf_1m", "perf_1y", "perf_3y", "perf_5y",
+                  "perf_coverage_pct", "top_sector"):
+            p[k] = None
     srcs = fetch_all(conn, """SELECT source, count(*)::int AS n, max(d) AS last FROM (
                                 SELECT source, tx_date AS d FROM transactions WHERE person_id=:id
                                 UNION ALL SELECT source, as_of_date FROM holdings WHERE person_id=:id) x
@@ -254,7 +295,7 @@ def _positions(conn: Connection, pid: int) -> list[dict]:
 @app.get("/persons/{slug}/positions")
 def person_positions(slug: str, conn: Connection = Depends(db), v: Viewer = Depends(viewer)):
     """Gratuit : les FREE_POSITIONS plus grosses lignes, le reste agrégé (montant total, sans le détail)."""
-    p = _person(conn, slug)
+    p = _person(conn, slug, v)
     rows = _pea(_positions(conn, p["id"]), v)
     if v.pro or len(rows) <= FREE_POSITIONS:
         return {"items": rows, "locked": 0, "locked_value_usd": 0.0}
@@ -263,10 +304,10 @@ def person_positions(slug: str, conn: Connection = Depends(db), v: Viewer = Depe
 
 
 @app.get("/persons/{slug}/activity")
-def person_activity(slug: str, conn: Connection = Depends(db)):
+def person_activity(slug: str, conn: Connection = Depends(db), v: Viewer = Depends(viewer)):
     """Flux déclarés : achats/ventes par mois, titres les plus échangés, répartition sectorielle des opérations.
     Rend lisibles les profils dont seul le flux d'opérations est connu (STOCK Act, OGE, BaFin, CNMV…)."""
-    p = _person(conn, slug)
+    p = _person(conn, slug, v)
     monthly = fetch_all(conn, f"""
         SELECT to_char(date_trunc('month', t.tx_date), 'YYYY-MM') AS month,
                COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'BUY'), 0)::float AS buy_usd,
@@ -303,8 +344,8 @@ def person_activity(slug: str, conn: Connection = Depends(db)):
 
 
 @app.get("/persons/{slug}/sectors")
-def person_sectors(slug: str, conn: Connection = Depends(db)):
-    p = _person(conn, slug)
+def person_sectors(slug: str, conn: Connection = Depends(db), v: Viewer = Depends(viewer)):
+    p = _person(conn, slug, v)
     return fetch_all(conn, """
         WITH held AS (
             SELECT COALESCE(s.sector, 'Non classé') AS sector, sum(pos.value_usd) AS value_usd, count(*) AS n
@@ -334,7 +375,7 @@ def person_transactions(
     offset: int = Query(0, ge=0),
     v: Viewer = Depends(viewer),
 ):
-    p = _person(conn, slug)
+    p = _person(conn, slug, v)
     cutoff = history_cutoff(v)
     params = {"id": p["id"], "limit": limit, "offset": offset, "t": tx_type, "cut": cutoff}
     filt = "AND t.tx_type = :t" if tx_type else ""
@@ -372,7 +413,7 @@ def person_transactions(
 
 @app.get("/persons/{slug}/unlisted")
 def person_unlisted(slug: str, conn: Connection = Depends(db), v: Viewer = Depends(viewer)):
-    p = _person(conn, slug)
+    p = _person(conn, slug, v)
     rows = fetch_all(conn, """
         SELECT h.asset_description, h.shares::float, h.value::float, h.currency, h.as_of_date, h.source, h.source_url
         FROM holdings h
@@ -534,6 +575,60 @@ def export_csv(slug: str, kind: Literal["positions", "transactions"] = "position
                     headers={"Content-Disposition": f'attachment; filename="fortuna-{p["slug"]}-{kind}.csv"'})
 
 
+BULK_MAX_ROWS = 500_000
+
+
+@app.get("/export/bulk.csv")
+def export_bulk(kind: Literal["persons", "positions", "transactions"] = "transactions",
+                since: date | None = Query(None, description="opérations à partir de cette date (transactions)"),
+                country: Country | None = None, conn: Connection = Depends(db), v: Viewer = Depends(require_business)):
+    """Export massif (Business) : toutes les personnes, positions ou opérations, une ligne par enregistrement."""
+    where, params = ["TRUE"], {"lim": BULK_MAX_ROWS}
+    if country:
+        where.append("p.country = :country")
+        params["country"] = country
+    if kind == "persons":
+        cols = ["slug", "full_name", "category", "country", "role", "organization", "party", "profile_kind",
+                "total_value_usd", "perf_1y", "perf_3y", "perf_5y", "n_buys", "n_sells", "buy_volume_usd",
+                "sell_volume_usd", "last_activity"]
+        sql = f"""SELECT p.slug, p.full_name, p.category, p.country, p.role, p.organization, p.party, s.profile_kind,
+                         s.total_value_usd::float, s.perf_1y::float, s.perf_3y::float, s.perf_5y::float, s.n_buys,
+                         s.n_sells, s.buy_volume_usd::float, s.sell_volume_usd::float, s.last_activity
+                  FROM persons p LEFT JOIN person_stats s ON s.person_id = p.id
+                  WHERE {" AND ".join(where)} ORDER BY p.slug LIMIT :lim"""
+    elif kind == "positions":
+        cols = ["person_slug", "ticker", "market_symbol", "isin", "name", "sector", "shares", "avg_cost_usd",
+                "price_usd", "value_usd", "weight_pct", "basis", "as_of", "is_floor"]
+        sql = f"""SELECT p.slug AS person_slug, sc.ticker, sc.market_symbol, sc.isin, sc.name, sc.sector,
+                         pos.shares::float, pos.avg_cost_usd::float, pos.price_usd::float, pos.value_usd::float,
+                         pos.weight_pct::float, pos.basis, pos.as_of, pos.is_floor
+                  FROM positions pos JOIN persons p ON p.id = pos.person_id JOIN securities sc ON sc.id = pos.security_id
+                  WHERE pos.value_usd > 0 AND {" AND ".join(where)}
+                  ORDER BY p.slug, pos.value_usd DESC LIMIT :lim"""
+    else:
+        if since:
+            where.append("t.tx_date >= :since")
+            params["since"] = since
+        cols = ["person_slug", "tx_date", "filed_date", "tx_type", "open_market", "is_planned", "ticker", "isin",
+                "security_name", "asset_description", "shares", "price", "amount_min", "amount_max", "amount",
+                "currency", "source", "source_url"]
+        sql = f"""SELECT p.slug AS person_slug, t.tx_date, t.filed_date, t.tx_type, t.open_market, t.is_planned,
+                         sc.ticker, sc.isin, sc.name AS security_name, t.asset_description, t.shares::float,
+                         t.price::float, t.amount_min::float, t.amount_max::float, t.amount::float, t.currency,
+                         t.source, t.source_url
+                  FROM transactions t JOIN persons p ON p.id = t.person_id LEFT JOIN securities sc ON sc.id = t.security_id
+                  WHERE {" AND ".join(where)} ORDER BY t.tx_date DESC, t.id DESC LIMIT :lim"""
+    rows = fetch_all(conn, sql, **params)
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(cols)
+    for r in rows:
+        w.writerow([_csv_cell(r.get(c)) for c in cols])
+    return Response(content="\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="fortuna-{kind}.csv"',
+                             "X-Rows": str(len(rows))})
+
+
 BENCHMARKS = {"^GSPC": "S&P 500", "^FCHI": "CAC 40", "^GDAXI": "DAX", "^FTSE": "FTSE 100", "^IBEX": "IBEX 35",
               "^GSPTSE": "S&P/TSX", "FTSEMIB.MI": "FTSE MIB"}
 DEFAULT_BENCH = {"US": "^GSPC", "FR": "^FCHI", "DE": "^GDAXI", "GB": "^FTSE", "ES": "^IBEX", "CA": "^GSPTSE",
@@ -637,7 +732,7 @@ def performance(slug: str, period: Literal["1y", "3y", "5y"] = "1y", benchmark: 
     Gratuit : rendement brut sur 1 an seulement, sans indice ni mode ajusté au délai (le reste n'est jamais envoyé)."""
     if not v.pro and period != "1y":
         raise HTTPException(402, {"code": "pro_required", "message": "Courbes 3 et 5 ans réservées au plan Pro"})
-    p = _person(conn, slug)
+    p = _person(conn, slug, v)
     start = date.today() - timedelta(days=PERIODS[period])
     fx = {r["currency"]: r["rate_usd"] for r in fetch_all(conn, """
         SELECT DISTINCT ON (currency) currency, rate_usd::float AS rate_usd FROM fx_rates ORDER BY currency, date DESC""")}

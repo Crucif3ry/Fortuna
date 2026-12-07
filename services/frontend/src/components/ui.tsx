@@ -159,17 +159,28 @@ export function PersonCell({
   name,
   photo,
   sub,
+  locked,
 }: {
   slug: string;
   name: string;
   photo?: string | null;
   sub?: ReactNode;
+  /** plan gratuit : fiche hors Top 10 */
+  locked?: boolean;
 }) {
+  const { t } = useSession();
   return (
     <div className="cell-identity">
       <Avatar url={photo} name={name} size="sm" />
       <div className="cell-person">
-        <PersonLink slug={slug} name={name} />
+        <span className="cell-name">
+          <PersonLink slug={slug} name={name} />
+          {locked && (
+            <span className="lock-mini" title={t("plan.lockedProfile")} aria-label={t("plan.lockedProfile")}>
+              🔒
+            </span>
+          )}
+        </span>
         {sub && <span className="muted small">{sub}</span>}
       </div>
     </div>

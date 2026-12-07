@@ -68,6 +68,15 @@ RECENT = [
      [(8, "BUY", "SAP", "DE", "DE0007164600", None, 182, {"kind": "Kauf", "shares": 2500})]),
     ("Dirigeant Démo LVMH", "executive", "FR", "fr_amf", "Président-directeur général (fictif)", "LVMH",
      [(5, "BUY", "MC", "FR", "FR0000121014", None, 640, {"nature": "Acquisition", "shares": 1500})]),
+    # petits profils : hors Top 10 du plan gratuit (fiches verrouillées en gratuit)
+    ("Sénateur Démo Texas", "politician", "US", "us_senate", "Sénateur", "Sénat des États-Unis",
+     [(40, "BUY", "AAPL", "US", None, 8000, None, {})]),
+    ("Représentante Démo Floride", "politician", "US", "us_house", "Représentante", "Chambre des représentants des États-Unis",
+     [(15, "SELL", "MSFT", "US", None, 8000, None, {})]),
+    ("Directeur Démo Iberdrola", "executive", "ES", "es_cnmv", "Consejero (fictif)", "Iberdrola",
+     [(9, "BUY", "IBE", "ES", "ES0144580Y14", None, 12, {"shares": 1500})]),
+    ("Dirigeante Démo Airbus", "executive", "FR", "fr_amf", "Directrice financière (fictif)", "Airbus",
+     [(3, "BUY", "AIR", "FR", "NL0000235190", None, 150, {"nature": "Acquisition", "shares": 100})]),
 ]
 
 

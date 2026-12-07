@@ -55,7 +55,7 @@ def dispatch() -> int:
             SELECT a.id, a.person_id, a.by_email, a.discord_webhook, a.sms_number, a.only_buys, a.only_open_market, a.min_convergence, a.only_committee, a.last_checked_at,
                    u.email, p.full_name, p.slug, now() AS checked
             FROM user_alerts a JOIN users u ON u.id = a.user_id JOIN persons p ON p.id = a.person_id
-            WHERE u.plan = 'pro'""")
+            WHERE u.plan IN ('pro', 'business')""")
     sent = 0
     for a in alerts:
         with transaction() as c:

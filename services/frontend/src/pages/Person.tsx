@@ -11,7 +11,7 @@ import {
   type UnlistedHolding,
 } from "../api";
 import { ActivityChart, FlowBars, PerformanceChart, PortfolioPie, SectorBars } from "../components/charts";
-import { AlertButton, ExportMenu, LockedRows, ProBadge } from "../components/pro";
+import { AlertButton, ExportMenu, LockedRows, ProBadge, ProTeaser } from "../components/pro";
 import { Amount, Both, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, PeaBadge, TxBadge, TxFlags, Tw } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { orgLabel, roleLabel, sectorLabel } from "../i18n";
@@ -46,15 +46,22 @@ export function PersonPage() {
       .person(slug)
       .then(setPerson)
       .catch((e) => setError(e instanceof ApiError && e.status === 404 ? "notFound" : "error"));
+  }, [slug, plan]);
+
+  // gratuit : détail chargé seulement pour une fiche du Top 10 (sinon l'API répond 402) ; Pro : en parallèle
+  const canLoad = isPro || (person?.slug === slug && !person.locked);
+  useEffect(() => {
+    if (!canLoad) return;
     api.positions(slug).then(setPosRes).catch(() => setPosRes({ items: [], locked: 0, locked_value_usd: 0 }));
     api.sectors(slug).then(setSectors).catch(() => setSectors([]));
     api.activity(slug).then(setActivity).catch(() => setActivity({ monthly: [], top: [], sectors: [], n_traded: 0 }));
     api.unlisted(slug).then(setUnlisted).catch(() => setUnlisted([]));
-  }, [slug, plan]); // le plan change ce que l'API renvoie (limites du gratuit)
+  }, [slug, plan, canLoad]); // le plan change ce que l'API renvoie (limites du gratuit)
 
   useEffect(() => setTxPage(0), [txFilter, slug, plan]);
   useEffect(() => {
     setTxs(null);
+    if (!canLoad) return;
     api
       .transactions(slug, {
         type: txFilter === "ALL" || txFilter === "REAL" ? undefined : txFilter,
@@ -64,7 +71,7 @@ export function PersonPage() {
       })
       .then(setTxs)
       .catch(() => setTxs({ total: 0, items: [], snapshots: [], locked: 0, locked_snapshots: 0, history_days: null }));
-  }, [slug, txFilter, txPage, plan]);
+  }, [slug, txFilter, txPage, plan, canLoad]);
 
   const positions = posRes?.items ?? null;
 
@@ -127,8 +134,8 @@ export function PersonPage() {
     </>
   );
 
-  return (
-    <div className="stack">
+  const head = (
+    <>
       <header className="profile-head">
         <Avatar url={person.photo_url} name={person.full_name} size="lg" />
         <div className="profile-id">
@@ -178,6 +185,25 @@ export function PersonPage() {
           )}
         </div>
       </header>
+    </>
+  );
+
+  if (person.locked)
+    // plan gratuit, fiche hors Top 10 : identité seulement (l'API ne renvoie ni valorisation ni opérations)
+    return (
+      <div className="stack">
+        {head}
+        <div className="kpis">
+          <Kpi label={t("kpi.declaredTx")} value={fmtNumber(lang, person.n_transactions)} sub={t("kpi.lastActivity", { d: fmtDate(lang, person.last_activity) })} />
+          <Kpi label={t("kpi.totalValue")} value="🔒" sub={t("plan.lockedProfile")} />
+        </div>
+        <ProTeaser title={t("plan.lockedTitle")} text={t("plan.lockedText", { name: person.full_name })} />
+      </div>
+    );
+
+  return (
+    <div className="stack">
+      {head}
 
       {isActivity && !valuedActivity ? (
         <div className="kpis">

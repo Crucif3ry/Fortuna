@@ -64,7 +64,9 @@ interface Session {
   toggleFavorite: (slug: string) => Promise<void>;
   /** Plan effectif : anonyme = gratuit. Change -> les pages rechargent leurs données (limites appliquées par l'API). */
   plan: Plan;
+  /** Pro ou Business (Business = tout Pro + API, marque blanche, exports massifs) */
   isPro: boolean;
+  isBusiness: boolean;
   setPlan: (p: Plan) => Promise<void>;
   /** Montant converti dans la devise d'affichage (depuis USD, ou depuis opts.from). */
   money: (value: number | null | undefined, opts?: MoneyOpts | boolean) => string;
@@ -169,7 +171,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       },
       setUser,
       plan: user?.plan ?? "free",
-      isPro: user?.plan === "pro",
+      isPro: user?.plan === "pro" || user?.plan === "business",
+      isBusiness: user?.plan === "business",
       setPlan: async (p) => {
         if (!user) return;
         const u = await api.setPlan(p);

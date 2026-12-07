@@ -7,6 +7,8 @@ export type TxType = "BUY" | "SELL" | "EXCHANGE" | "GRANT" | "EXERCISE" | "GIFT"
 export interface PersonSummary {
   id: number;
   slug: string;
+  /** plan gratuit : fiche hors Top 10 (listée, données détaillées réservées au plan Pro) */
+  locked?: boolean;
   full_name: string;
   category: Category;
   country: Country;
@@ -301,7 +303,26 @@ export interface UserSettings {
   language: "fr" | "en";
 }
 
-export type Plan = "free" | "pro";
+export type Plan = "free" | "pro" | "business";
+export type BillingInterval = "month" | "year";
+
+export interface BillingInfo {
+  plan: Plan;
+  plan_since: string | null;
+  billing_interval: BillingInterval | null;
+  plan_until: string | null;
+  has_customer: boolean;
+  mode: string;
+  stripe_ready: boolean;
+  prices_eur: { pro_month: number; pro_year: number; business_month: number };
+}
+
+export interface ApiUsage {
+  month_requests: number;
+  monthly_quota: number;
+  per_minute: number;
+  plan: Plan;
+}
 
 export interface User {
   id: number;
@@ -414,6 +435,7 @@ export interface ApiKey {
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
+  month_requests?: number;
   key?: string;
 }
 
@@ -601,4 +623,13 @@ export const api = {
   apiKeys: () => request<ApiKey[]>("/auth/api-keys"),
   createApiKey: (name: string) => request<ApiKey>("/auth/api-keys", { method: "POST", body: JSON.stringify({ name }) }),
   revokeApiKey: (id: number) => request<void>(`/auth/api-keys/${id}`, { method: "DELETE" }),
+  apiUsage: () => request<ApiUsage>("/auth/api-usage"),
+  billing: () => request<BillingInfo>("/auth/billing"),
+  /** Abonnement : URL Stripe Checkout, ou palier appliqué tout de suite en simulation (`url` nul) */
+  checkout: (plan: "pro" | "business", interval: BillingInterval) =>
+    request<{ mode: string; plan: Plan; url: string | null }>("/auth/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({ plan, interval }),
+    }),
+  billingPortal: () => request<{ url: string }>("/auth/billing/portal", { method: "POST" }),
 };

@@ -1,9 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
-import { api, ApiError, type AlertRow, type ApiKey, type UserSettings } from "../api";
+import { api, ApiError, type AlertRow, type ApiKey, type ApiUsage, type BillingInfo, type UserSettings } from "../api";
 import { PlanToggle, ProBadge } from "../components/pro";
 import { Avatar, Card, Empty, Tw } from "../components/ui";
-import { COUNTRIES, countryLabel, fmtDate } from "../format";
+import { COUNTRIES, countryLabel, fmtDate, fmtNumber } from "../format";
 import { CURRENCIES, useSession } from "../session";
 
 const CURRENCY_NAMES: Record<string, { fr: string; en: string }> = {
@@ -230,11 +230,7 @@ export function SettingsPage() {
         </p>
       ) : (
         <>
-          <Card title={t("settings.plan")} actions={<PlanToggle />}>
-            <p className="muted">
-              {t("settings.planHelp", { p: user.plan === "pro" ? "Pro" : t("plan.free") })} <Link to="/tarifs">{t("nav.pricing")} →</Link>
-            </p>
-          </Card>
+          <PlanCard />
 
           <AlertsCard />
           <DevConsole />
@@ -398,27 +394,82 @@ function AlertsCard() {
   );
 }
 
+function PlanCard() {
+  const { user, plan, t, lang } = useSession();
+  const [info, setInfo] = useState<BillingInfo | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    api.billing().then(setInfo).catch(() => setInfo(null));
+  }, [plan]);
+  const name = plan === "business" ? "Business" : plan === "pro" ? "Pro" : t("plan.free");
+  return (
+    <Card title={t("settings.plan")} actions={<PlanToggle />}>
+      <p className="muted">
+        {t("settings.planHelp", { p: name })}
+        {info?.billing_interval && plan !== "free" && <> {t(info.billing_interval === "year" ? "settings.billedYearly" : "settings.billedMonthly")}</>}
+        {info?.plan_until && plan !== "free" && <> {t("settings.renews", { d: fmtDate(lang, info.plan_until) })}</>}{" "}
+        <Link to="/tarifs">{t("nav.pricing")} →</Link>
+      </p>
+      {info?.stripe_ready && info.has_customer && user && (
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() =>
+            api
+              .billingPortal()
+              .then((r) => window.location.assign(r.url))
+              .catch((e) => setErr(e instanceof ApiError ? e.message : t("common.error")))
+          }
+        >
+          <Tw k="settings.manageBilling" />
+        </button>
+      )}
+      {err && <p className="form-error">{err}</p>}
+    </Card>
+  );
+}
+
 function DevConsole() {
-  const { isPro, t, lang } = useSession();
+  const { isBusiness, t, lang } = useSession();
   const [keys, setKeys] = useState<ApiKey[]>([]);
+  const [usage, setUsage] = useState<ApiUsage | null>(null);
   const [name, setName] = useState("");
   const [fresh, setFresh] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const reload = () => {
+    api.apiKeys().then(setKeys).catch(() => setKeys([]));
+    api.apiUsage().then(setUsage).catch(() => setUsage(null));
+  };
   useEffect(() => {
-    if (isPro) api.apiKeys().then(setKeys).catch(() => setKeys([]));
-  }, [isPro]);
-  if (!isPro)
+    if (isBusiness) reload();
+  }, [isBusiness]);
+  if (!isBusiness)
     return (
-      <Card title={<>{t("dev.title")} <ProBadge /></>}>
+      <Card title={<>{t("dev.title")} <ProBadge plan="business" /></>}>
         <p className="muted">
-          {t("dev.subtitle")} <Link to="/tarifs">{t("pro.cta")} →</Link>
+          {t("dev.subtitle")} <Link to="/tarifs">{t("dev.cta")} →</Link>
         </p>
       </Card>
     );
   const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const pct = usage ? Math.min(100, (usage.month_requests / usage.monthly_quota) * 100) : 0;
   return (
-    <Card title={<>{t("dev.title")} <ProBadge /></>} subtitle={t("dev.subtitle")}>
+    <Card title={<>{t("dev.title")} <ProBadge plan="business" /></>} subtitle={t("dev.subtitle")}>
+      {usage && (
+        <div className="quota">
+          <div className="quota-head small">
+            <span>{t("dev.usage")}</span>
+            <b>
+              {fmtNumber(lang, usage.month_requests)} / {fmtNumber(lang, usage.monthly_quota)}
+            </b>
+          </div>
+          <div className="quota-bar" role="progressbar" aria-valuemin={0} aria-valuemax={usage.monthly_quota} aria-valuenow={usage.month_requests}>
+            <span style={{ width: `${pct}%` }} className={pct > 90 ? "hot" : ""} />
+          </div>
+          <p className="muted small">{t("dev.limits", { m: usage.per_minute })}</p>
+        </div>
+      )}
       <form
         className="input-row"
         onSubmit={async (e) => {
@@ -429,7 +480,7 @@ function DevConsole() {
             setFresh(k.key ?? null);
             setCopied(false);
             setName("");
-            setKeys(await api.apiKeys());
+            reload();
           } catch (e2) {
             setErr(e2 instanceof ApiError ? e2.message : t("auth.network"));
           }
@@ -466,6 +517,7 @@ function DevConsole() {
                     <b>{k.name}</b>
                     <div className="muted small mono">{k.prefix}…</div>
                   </td>
+                  <td className="num small">{t("dev.monthReq", { n: fmtNumber(lang, k.month_requests ?? 0) })}</td>
                   <td className="muted small hide-sm">
                     {t("dev.lastUsed")} : {k.last_used_at ? fmtDate(lang, k.last_used_at) : t("dev.never")}
                   </td>
@@ -492,8 +544,9 @@ function DevConsole() {
         </div>
       )}
       <p className="muted small">{t("dev.example")} :</p>
-      <pre className="code-block">{`curl -H "X-API-Key: ftn_…" ${origin}/api/persons/nancy-pelosi/transactions?limit=200
-curl -H "X-API-Key: ftn_…" ${origin}/api/insiders?days=90`}</pre>
+      <pre className="code-block">{`curl -H "X-API-Key: sk_live_…" ${origin}/api/persons/nancy-pelosi/transactions?limit=200
+curl -H "X-API-Key: sk_live_…" ${origin}/api/insiders?days=90
+curl -H "X-API-Key: sk_live_…" -o trades.csv "${origin}/api/export/bulk.csv?kind=transactions&since=2026-01-01"`}</pre>
     </Card>
   );
 }

@@ -257,6 +257,8 @@ img { max-width: 100%; }
 .ticker-avatar { border-radius: 20px; background: linear-gradient(135deg, var(--navy-2), var(--navy-1)); color: var(--gold-1); font-size: 1.05rem; }
 .cell-identity { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .cell-person { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cell-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.lock-mini { font-size: 0.72rem; opacity: 0.75; cursor: help; flex: none; }
 
 /* ------------------------------------------------------------ recherche */
 .search { position: relative; }
@@ -409,12 +411,21 @@ img { max-width: 100%; }
 .plan-toggle button { border: 0; background: transparent; color: var(--on-navy-2); font-weight: 700; font-size: 0.78rem; letter-spacing: 0.04em; padding: 5px 11px; border-radius: 999px; cursor: pointer; }
 .plan-toggle button.on.free { background: rgb(255 255 255 / 14%); color: var(--on-navy); }
 .plan-toggle button.on.pro { background: linear-gradient(135deg, var(--gold-1), var(--gold-2)); color: var(--brand-ink); }
+.plan-toggle button.on.business { background: linear-gradient(135deg, #d9dee8, #f5f7fb); color: var(--brand-ink); }
 .card .plan-toggle { border-color: var(--border-strong); background: var(--surface-2); }
 .card .plan-toggle button { color: var(--text-2); }
 .card .plan-toggle button.on.free { background: var(--surface); color: var(--text-1); box-shadow: 0 1px 2px rgb(0 0 0 / 12%); }
+.card .plan-toggle button.on.business { box-shadow: 0 1px 2px rgb(0 0 0 / 14%), inset 0 0 0 1px var(--border-strong); color: var(--text-1); }
 
 .pro-badge { display: inline-block; vertical-align: middle; margin-left: 6px; padding: 2px 7px; border-radius: 6px; font-size: 0.66rem; font-weight: 800; letter-spacing: 0.08em;
   background: linear-gradient(135deg, var(--gold-1), var(--gold-2)); color: var(--brand-ink); }
+.pro-badge.business { background: linear-gradient(135deg, #d9dee8, #f5f7fb); color: var(--brand-ink); border: 1px solid var(--border-strong); }
+.quota { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.quota-head { display: flex; justify-content: space-between; gap: 12px; }
+.quota-bar { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--border); }
+.quota-bar > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.quota-bar > span.hot { background: var(--neg); }
+.quota p { margin: 0; }
 .btn-gold { background: linear-gradient(135deg, var(--gold-1), var(--gold-2)); color: var(--brand-ink); border-color: transparent; }
 .btn-gold:hover:not(:disabled) { filter: brightness(1.06); }
 .btn-sm { padding: 5px 11px; font-size: 0.82rem; }
@@ -460,7 +471,7 @@ img { max-width: 100%; }
 
 .pricing-head { text-align: center; }
 .pricing-head h1 { margin-bottom: 6px; }
-.pricing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 360px)); gap: 22px; justify-content: center; }
+.pricing-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 350px)); gap: 20px; justify-content: center; }
 .plan-card { display: flex; flex-direction: column; gap: 14px; margin: 0; }
 .plan-card.current { outline: 2px solid var(--accent); outline-offset: -1px; }
 .plan-pro { border-color: color-mix(in srgb, var(--gold-2) 55%, var(--border));
@@ -537,6 +548,7 @@ th.num .tw { justify-items: end; }
 /* abonné Pro : badge à la place de la bascule Free / Pro */
 .plan-badge-pro { display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; color: #3a2a00; background: linear-gradient(135deg, var(--gold-1), var(--gold-2)); }
 .plan-badge-pro:hover { text-decoration: none; filter: brightness(1.05); }
+.plan-badge-pro.business { background: linear-gradient(135deg, #d9dee8, #f5f7fb); color: var(--brand-ink); }
 
 /* photo de profil utilisateur */
 .avatar-edit { display: flex; gap: 18px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }

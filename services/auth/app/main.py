@@ -20,8 +20,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
-from fortuna_common import notify
-from fortuna_common.access import new_api_key
+from fortuna_common import billing, notify
+from fortuna_common.access import PAID, api_monthly_quota, api_per_minute, new_api_key
 from fortuna_common.config import get_settings
 from fortuna_common.db import fetch_all, fetch_one, get_engine
 from fortuna_common.logs import setup_logging
@@ -78,7 +78,12 @@ class SettingsIn(BaseModel):
 
 
 class PlanIn(BaseModel):
-    plan: Literal["free", "pro"]
+    plan: Literal["free", "pro", "business"]
+
+
+class CheckoutIn(BaseModel):
+    plan: Literal["pro", "business"]
+    interval: Literal["month", "year"] = "month"
 
 
 class AlertIn(BaseModel):
@@ -141,9 +146,21 @@ def _rate_limit(request: Request) -> None:
 
 
 def require_pro(user: dict = Depends(current_user)) -> dict:
-    if user["plan"] != "pro":
+    """Pro ou Business (Business = tout Pro + API, marque blanche, exports massifs)."""
+    if user["plan"] not in PAID:
         raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, {"code": "pro_required", "message": "Fonction réservée au plan Pro"})
     return user
+
+
+def require_business(user: dict = Depends(current_user)) -> dict:
+    if user["plan"] != "business":
+        raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
+                            {"code": "business_required", "message": "Fonction réservée au plan Business"})
+    return user
+
+
+PLAN_RANK = {"free": 0, "pro": 1, "business": 2}
+PRO_MAX_WEBHOOKS = 3  # Pro : 3 webhooks Discord distincts ; Business : illimité
 
 
 def _public_user(u: dict) -> dict:
@@ -222,8 +239,8 @@ def login(body: LoginIn, request: Request, conn: Connection = Depends(db)):
     if hasher.check_needs_rehash(u["password_hash"]):
         conn.execute(text("UPDATE users SET password_hash=:h WHERE id=:id"), {"h": hasher.hash(body.password), "id": u["id"]})
     conn.execute(text("UPDATE users SET last_login_at=now() WHERE id=:id"), {"id": u["id"]})
-    if u["is_admin"] and _demo_admin() and u["plan"] != "pro":
-        # compte de démonstration : chaque connexion repart en Pro (le toggle a pu le basculer en gratuit)
+    if u["is_admin"] and _demo_admin() and u["plan"] == "free":
+        # compte de démonstration : chaque connexion repart en Pro (le sélecteur a pu le basculer en gratuit)
         conn.execute(text("UPDATE users SET plan='pro', plan_since=now() WHERE id=:id"), {"id": u["id"]})
         u = {**u, "plan": "pro"}
     return {"token": make_token(u["id"]), "user": _public_user(u), "settings": _settings(conn, u["id"])}
@@ -234,20 +251,128 @@ def me(user: dict = Depends(current_user), conn: Connection = Depends(db)):
     return {"user": _public_user(user), "settings": _settings(conn, user["id"])}
 
 
+def _apply_plan(conn: Connection, uid: int, plan: str, **extra) -> None:
+    conn.execute(text("""UPDATE users SET plan=:p, plan_since=CASE WHEN plan<>:p THEN now() ELSE plan_since END,
+                                billing_interval=COALESCE(:i, billing_interval), plan_until=:until,
+                                stripe_customer_id=COALESCE(:c, stripe_customer_id),
+                                stripe_subscription_id=COALESCE(:s, stripe_subscription_id)
+                         WHERE id=:id"""),
+                 {"p": plan, "id": uid, "i": extra.get("interval"), "until": extra.get("until"),
+                  "c": extra.get("customer"), "s": extra.get("subscription")})
+
+
 @app.put("/plan")
 def set_plan(body: PlanIn, user: dict = Depends(current_user), conn: Connection = Depends(db)):
-    """Abonnement simulé (BILLING_MODE=simulation) : bascule Free / Pro pour tester les limites des deux plans.
-    Avec un vrai prestataire de paiement, ce changement serait fait par son webhook, pas par l'utilisateur."""
-    if os.environ.get("BILLING_MODE", "simulation") != "simulation":
+    """Abonnement simulé (BILLING_MODE=simulation) : passage à un palier supérieur sans paiement.
+    Un abonné ne redescend pas lui-même (la fin d'abonnement vient du prestataire de paiement, à l'échéance) ;
+    seul le compte de démonstration (admin) choisit librement son palier pour tester les trois niveaux."""
+    if billing.mode() != "simulation":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Changement de plan via le prestataire de paiement uniquement")
-    if user["plan"] == "pro" and body.plan != "pro":
-        # un abonné Pro ne repasse pas lui-même en gratuit : la fin d'abonnement viendra du prestataire de paiement
-        # (résiliation à l'échéance), jamais d'un clic dans l'interface
+    if PLAN_RANK[body.plan] < PLAN_RANK[user["plan"]] and not (user["is_admin"] and _demo_admin()):
         raise HTTPException(status.HTTP_409_CONFLICT,
-                            {"code": "downgrade_not_allowed", "message": "Abonnement Pro actif : retour au gratuit impossible"})
-    conn.execute(text("UPDATE users SET plan=:p, plan_since=CASE WHEN plan<>:p THEN now() ELSE plan_since END WHERE id=:id"),
-                 {"p": body.plan, "id": user["id"]})
+                            {"code": "downgrade_not_allowed", "message": "Abonnement actif : retour à un palier inférieur impossible"})
+    _apply_plan(conn, user["id"], body.plan)
     return {**_public_user(user), "plan": body.plan}
+
+
+# ---------------------------------------------------------------- facturation (Stripe, ou simulation)
+def _public_url() -> str:
+    return os.environ.get("PUBLIC_URL", "http://localhost:8080").rstrip("/")
+
+
+@app.get("/billing")
+def billing_info(user: dict = Depends(current_user), conn: Connection = Depends(db)):
+    u = fetch_one(conn, """SELECT plan, plan_since, billing_interval, plan_until, stripe_customer_id IS NOT NULL AS has_customer
+                           FROM users WHERE id=:id""", id=user["id"])
+    return {**u, "mode": billing.mode(), "stripe_ready": billing.stripe_ready(),
+            "prices_eur": {"pro_month": 10, "pro_year": 100, "business_month": 149}}
+
+
+@app.post("/billing/checkout")
+def billing_checkout(body: CheckoutIn, user: dict = Depends(current_user), conn: Connection = Depends(db)):
+    """Abonnement : session Stripe Checkout (URL de paiement) ; en simulation, le palier est appliqué tout de suite."""
+    if body.plan == "business" and body.interval != "month":
+        raise HTTPException(422, "Business : abonnement mensuel uniquement")
+    if PLAN_RANK[body.plan] <= PLAN_RANK[user["plan"]] and not (user["is_admin"] and _demo_admin()):
+        raise HTTPException(409, {"code": "already_subscribed", "message": "Palier déjà actif ou supérieur"})
+    if not billing.stripe_ready():
+        if billing.mode() != "simulation":
+            raise HTTPException(503, "Paiement indisponible : STRIPE_SECRET_KEY manquant")
+        _apply_plan(conn, user["id"], body.plan, interval=body.interval)
+        return {"mode": "simulation", "plan": body.plan, "url": None}
+    price = billing.price_id(body.plan, body.interval)
+    if not price:
+        raise HTTPException(503, f"Prix Stripe non configuré pour {body.plan}/{body.interval}")
+    cust = fetch_one(conn, "SELECT stripe_customer_id FROM users WHERE id=:id", id=user["id"])["stripe_customer_id"]
+    try:
+        sess = billing.checkout_session(price=price, user_id=user["id"], email=user["email"], customer=cust,
+                                        success_url=f"{_public_url()}/reglages?abonnement=ok",
+                                        cancel_url=f"{_public_url()}/tarifs")
+    except Exception as e:  # noqa: BLE001
+        log.exception("Stripe Checkout")
+        raise HTTPException(502, f"Stripe indisponible : {e}")
+    return {"mode": "stripe", "plan": body.plan, "url": sess["url"]}
+
+
+@app.post("/billing/portal")
+def billing_portal(user: dict = Depends(current_user), conn: Connection = Depends(db)):
+    """Portail client Stripe (carte, facture, résiliation)."""
+    cust = fetch_one(conn, "SELECT stripe_customer_id FROM users WHERE id=:id", id=user["id"])["stripe_customer_id"]
+    if not billing.stripe_ready() or not cust:
+        raise HTTPException(409, {"code": "no_subscription", "message": "Aucun abonnement Stripe sur ce compte"})
+    try:
+        return {"url": billing.portal_session(customer=cust, return_url=f"{_public_url()}/reglages")["url"]}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Stripe indisponible : {e}")
+
+
+def _billing_user(conn: Connection, obj: dict) -> int | None:
+    ref = obj.get("client_reference_id") or (obj.get("metadata") or {}).get("user_id")
+    if ref and str(ref).isdigit() and fetch_one(conn, "SELECT 1 AS ok FROM users WHERE id=:id", id=int(ref)):
+        return int(ref)
+    if obj.get("customer"):
+        row = fetch_one(conn, "SELECT id FROM users WHERE stripe_customer_id=:c", c=obj["customer"])
+        return row["id"] if row else None
+    return None
+
+
+@app.post("/billing/webhook")
+async def billing_webhook(request: Request, conn: Connection = Depends(db)):
+    """Webhook Stripe : seule source de vérité de `users.plan` une fois le paiement branché. Signature vérifiée
+    (STRIPE_WEBHOOK_SECRET, 5 min de tolérance), événements idempotents (`billing_events`)."""
+    import json
+
+    secret = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
+    if not secret:
+        raise HTTPException(503, "Webhook Stripe non configuré (STRIPE_WEBHOOK_SECRET)")
+    payload = await request.body()
+    if not billing.verify_signature(payload, request.headers.get("stripe-signature"), secret):
+        raise HTTPException(400, "Signature Stripe invalide")
+    evt = json.loads(payload)
+    obj = (evt.get("data") or {}).get("object") or {}
+    uid = _billing_user(conn, obj)
+    first = conn.execute(text("""INSERT INTO billing_events (id, type, user_id) VALUES (:id, :t, :u)
+                                 ON CONFLICT (id) DO NOTHING RETURNING id"""),
+                         {"id": evt.get("id"), "t": evt.get("type"), "u": uid}).scalar()
+    if not first:
+        return {"received": True, "duplicate": True}
+    etype = evt.get("type", "")
+    if uid is None:
+        log.warning("Webhook Stripe %s : utilisateur introuvable", etype)
+        return {"received": True, "user": None}
+    if etype == "checkout.session.completed" and obj.get("subscription"):
+        sub = billing.get_subscription(obj["subscription"])
+        state = billing.subscription_state({**sub, "customer": sub.get("customer") or obj.get("customer")})
+    elif etype in ("customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted"):
+        state = billing.subscription_state(obj)
+        if etype == "customer.subscription.deleted":
+            state["plan"] = "free"
+    else:
+        return {"received": True, "ignored": etype}
+    _apply_plan(conn, uid, state["plan"], interval=state["interval"], until=state["until"],
+                customer=state["customer"], subscription=state["subscription"])
+    log.info("Abonnement Stripe : utilisateur %s → %s (%s)", uid, state["plan"], etype)
+    return {"received": True, "plan": state["plan"]}
 
 
 @app.patch("/me")
@@ -421,6 +546,12 @@ def put_alert(slug: str, body: AlertIn, user: dict = Depends(require_pro), conn:
     if not p:
         raise HTTPException(404, "Personne introuvable")
     b = _check_alert(body)
+    if b.discord_webhook and user["plan"] != "business":
+        hooks = {r["discord_webhook"] for r in fetch_all(conn, """SELECT DISTINCT discord_webhook FROM user_alerts
+            WHERE user_id=:u AND discord_webhook IS NOT NULL AND person_id <> :p""", u=user["id"], p=p["id"])}
+        if b.discord_webhook not in hooks and len(hooks) >= PRO_MAX_WEBHOOKS:
+            raise HTTPException(409, {"code": "webhook_limit",
+                                      "message": f"Plan Pro : {PRO_MAX_WEBHOOKS} webhooks Discord distincts au plus (Business : illimité)"})
     conn.execute(text("""
         INSERT INTO user_alerts (user_id, person_id, by_email, discord_webhook, sms_number, only_buys, only_open_market,
                                  min_convergence, only_committee)
@@ -453,15 +584,27 @@ def test_discord(body: DiscordTestIn, request: Request, user: dict = Depends(req
     return {"ok": True}
 
 
-# ---------------------------------------------------------------- console développeur (Pro)
+# ---------------------------------------------------------------- console développeur (Business)
 @app.get("/api-keys")
 def list_keys(user: dict = Depends(current_user), conn: Connection = Depends(db)):
-    return fetch_all(conn, """SELECT id, name, prefix, created_at, last_used_at, revoked_at FROM api_keys
-                              WHERE user_id=:u ORDER BY created_at DESC""", u=user["id"])
+    return fetch_all(conn, """
+        SELECT k.id, k.name, k.prefix, k.created_at, k.last_used_at, k.revoked_at,
+               COALESCE(u.n, 0)::int AS month_requests
+        FROM api_keys k LEFT JOIN api_usage u ON u.key_id = k.id AND u.period = date_trunc('month', now())::date
+        WHERE k.user_id=:u ORDER BY k.created_at DESC""", u=user["id"])
+
+
+@app.get("/api-usage")
+def api_usage(user: dict = Depends(current_user), conn: Connection = Depends(db)):
+    """Consommation du mois (toutes les clés du compte) face au quota Business."""
+    n = fetch_one(conn, """SELECT COALESCE(sum(u.n), 0)::bigint AS n FROM api_usage u JOIN api_keys k ON k.id = u.key_id
+                           WHERE k.user_id=:u AND u.period = date_trunc('month', now())::date""", u=user["id"])["n"]
+    return {"month_requests": n, "monthly_quota": api_monthly_quota(), "per_minute": api_per_minute(),
+            "plan": user["plan"]}
 
 
 @app.post("/api-keys", status_code=201)
-def create_key(body: ApiKeyIn, user: dict = Depends(require_pro), conn: Connection = Depends(db)):
+def create_key(body: ApiKeyIn, user: dict = Depends(require_business), conn: Connection = Depends(db)):
     n = fetch_one(conn, "SELECT count(*)::int AS n FROM api_keys WHERE user_id=:u AND revoked_at IS NULL", u=user["id"])["n"]
     if n >= 5:
         raise HTTPException(409, "5 clés actives maximum : révoquez-en une")

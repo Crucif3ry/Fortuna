@@ -183,8 +183,14 @@ def api(pipeline):
 
 @pytest.fixture(scope="module")
 def api_free(pipeline):
+    """Visiteur gratuit. Les profils de la fixture sont épinglés dans le Top 10 gratuit (le verrouillage des fiches
+    hors Top 10 est testé à part)."""
     from app.main import app as api_app
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
 
+    with transaction() as c:
+        c.execute(text("UPDATE persons SET free_pinned = TRUE"))
     return TestClient(api_app)
 
 
@@ -421,23 +427,142 @@ def test_free_plan_limits(api, api_free):
     assert abs(cut["locked_value_usd"] - sum(x["value_usd"] for x in full["items"][10:])) < 1e-6
 
 
-def test_api_key_grants_pro(api_free):
+def test_api_key_business_and_quotas(api_free, monkeypatch):
     from fortuna_common.access import new_api_key
     from fortuna_common.db import transaction
     from sqlalchemy import text
 
     key, prefix, digest = new_api_key()
-    uid = _user("dev@example.org", "pro")
+    assert key.startswith("sk_live_")
+    uid = _user("dev@example.org", "business")
     with transaction() as c:
         c.execute(text("INSERT INTO api_keys (user_id, name, prefix, key_hash) VALUES (:u, 'ci', :p, :h)"),
                   {"u": uid, "p": prefix, "h": digest})
-    assert api_free.get("/plan", headers={"X-API-Key": key}).json() == {
-        "plan": "pro", "via": "api_key", "free_history_days": 30, "free_positions": 10}
+    r = api_free.get("/plan", headers={"X-API-Key": key})
+    assert r.json() == {"plan": "business", "via": "api_key", "free_history_days": 30, "free_positions": 10,
+                        "free_profiles": 10}
+    assert r.headers["X-RateLimit-Limit"] == "100000" and int(r.headers["X-RateLimit-Remaining"]) < 100000
     assert api_free.get("/insiders", headers={"X-API-Key": key}).status_code == 200
     assert api_free.get("/insiders", headers={"X-API-Key": key + "x"}).status_code == 402
+    # export massif : Business seulement
+    bulk = api_free.get("/export/bulk.csv", params={"kind": "transactions"}, headers={"X-API-Key": key})
+    assert bulk.status_code == 200 and bulk.text.lstrip("\ufeff").startswith("person_slug;tx_date;")
+    assert int(bulk.headers["X-Rows"]) > 0
+    assert api_free.get("/export/bulk.csv", params={"kind": "persons"}, headers={"X-API-Key": key}).text.count("\n") > 3
+    pro = _bearer(_user("pro@example.org", "pro"))
+    assert api_free.get("/export/bulk.csv", headers=pro).json()["detail"]["code"] == "business_required"
+    # quotas : par minute puis par mois (compteurs en base, par compte)
+    monkeypatch.setenv("API_PER_MINUTE", "6")
+    codes = [api_free.get("/plan", headers={"X-API-Key": key}).status_code for _ in range(6)]
+    assert codes[-1] == 429 and 200 in codes
+    r = api_free.get("/plan", headers={"X-API-Key": key})
+    assert r.json()["detail"]["code"] == "rate_limited" and r.headers["Retry-After"] == "60"
+    monkeypatch.setenv("API_PER_MINUTE", "1000")
+    monkeypatch.setenv("API_MONTHLY_QUOTA", "5")
+    r = api_free.get("/plan", headers={"X-API-Key": key})
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "quota_exceeded"
+    monkeypatch.delenv("API_MONTHLY_QUOTA")
+    # une clé d'un compte redescendu en Pro (ou gratuit) ne donne plus rien : visiteur anonyme
     with transaction() as c:
+        c.execute(text("UPDATE users SET plan = 'pro' WHERE id = :u"), {"u": uid})
+    assert api_free.get("/plan", headers={"X-API-Key": key}).json()["plan"] == "free"
+    with transaction() as c:
+        c.execute(text("UPDATE users SET plan = 'business' WHERE id = :u"), {"u": uid})
         c.execute(text("UPDATE api_keys SET revoked_at = now() WHERE key_hash = :h"), {"h": digest})
     assert api_free.get("/insiders", headers={"X-API-Key": key}).status_code == 402
+
+
+def test_free_top10_profiles(api, api_free):
+    """Gratuit : Top 10 des personnalités (épinglées, puis suivies, puis valeur + flux) ; les autres fiches sont
+    listées mais verrouillées, leurs données détaillées jamais envoyées (402 profile_locked)."""
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+
+    with transaction() as c:
+        c.execute(text("UPDATE persons SET free_pinned = FALSE"))
+        for i in range(12):
+            c.execute(text("""INSERT INTO persons (slug, full_name, category, country) VALUES (:s, :n, 'investor', 'US')
+                              ON CONFLICT (slug) DO NOTHING"""), {"s": f"top-filler-{i}", "n": f"Top Filler {i}"})
+        c.execute(text("UPDATE persons SET free_pinned = TRUE WHERE slug = 'top-filler-11'"))
+    try:
+        free = api_free.get("/persons", params={"limit": 100}).json()
+        pro = api.get("/persons", params={"limit": 100}).json()
+        assert free["free_profiles"] == 10 and pro["free_profiles"] is None
+        assert sum(not p["locked"] for p in free["items"]) == 10 and not any(p["locked"] for p in pro["items"])
+        unlocked = {p["slug"] for p in free["items"] if not p["locked"]}
+        assert "top-filler-11" in unlocked  # épinglé
+        assert "test-investor" in unlocked  # gros portefeuille 13F
+        locked = next(p["slug"] for p in free["items"] if p["locked"])
+        d = api_free.get(f"/persons/{locked}").json()
+        assert d["locked"] is True and d["total_value_usd"] is None and d["perf_1y"] is None and d["full_name"]
+        assert api.get(f"/persons/{locked}").json()["locked"] is False
+        for part in ("positions", "transactions", "activity", "sectors", "unlisted", "performance"):
+            r = api_free.get(f"/persons/{locked}/{part}")
+            assert r.status_code == 402 and r.json()["detail"]["code"] == "profile_locked", part
+            assert api.get(f"/persons/{locked}/{part}").status_code == 200, part
+        assert api_free.get("/persons/test-investor/positions").status_code == 200
+    finally:
+        with transaction() as c:
+            c.execute(text("DELETE FROM persons WHERE slug LIKE 'top-filler-%'"))
+            c.execute(text("UPDATE persons SET free_pinned = TRUE"))
+
+
+def test_stripe_webhook(pipeline, api_free, monkeypatch):
+    """Facturation prête pour Stripe : événements signés, idempotents, prix → palier, résiliation → gratuit."""
+    import json
+    import sys
+
+    from fortuna_common import billing
+
+    mod = sys.modules["auth_main"]
+    c = TestClient(mod.app)
+    mod._attempts.clear()
+    tok = c.post("/register", json={"email": "stripe@example.org", "password": "motdepasse1", "display_name": "Stripe"}).json()
+    uid, h = tok["user"]["id"], {"Authorization": f"Bearer {tok['token']}"}
+    secret = "whsec_test"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("STRIPE_PRICE_PRO_MONTHLY", "price_pro_m")
+    monkeypatch.setenv("STRIPE_PRICE_PRO_YEARLY", "price_pro_y")
+    monkeypatch.setenv("STRIPE_PRICE_BUSINESS_MONTHLY", "price_biz_m")
+
+    def post(evt, sig=None):
+        body = json.dumps(evt).encode()
+        return c.post("/billing/webhook", content=body,
+                      headers={"Stripe-Signature": sig or billing.sign(body, secret), "Content-Type": "application/json"})
+
+    def sub(status, price, sid="sub_1"):
+        return {"id": sid, "object": "subscription", "customer": "cus_1", "status": status,
+                "metadata": {"user_id": str(uid)}, "current_period_end": 1900000000,
+                "items": {"data": [{"price": {"id": price}}]}}
+
+    evt = {"id": "evt_1", "type": "customer.subscription.updated", "data": {"object": sub("active", "price_pro_y")}}
+    assert post(evt, sig="t=1,v1=deadbeef").status_code == 400  # signature invalide / trop ancienne
+    assert post(evt).json() == {"received": True, "plan": "pro"}
+    assert post(evt).json()["duplicate"] is True  # rejeu : sans effet
+    b = c.get("/billing", headers=h).json()
+    assert b["plan"] == "pro" and b["billing_interval"] == "year" and b["has_customer"] and b["mode"] == "simulation"
+    assert api_free.get("/plan", headers=h).json()["plan"] == "pro"
+    # paiement réussi via Checkout : l'abonnement est relu chez Stripe (simulé ici), client retrouvé par son id
+    monkeypatch.setattr(billing, "get_subscription", lambda sid: {**sub("active", "price_biz_m", sid), "metadata": {}})
+    evt = {"id": "evt_2", "type": "checkout.session.completed",
+           "data": {"object": {"customer": "cus_1", "subscription": "sub_2", "client_reference_id": None}}}
+    assert post(evt).json()["plan"] == "business"
+    assert c.get("/me", headers=h).json()["user"]["plan"] == "business"
+    # résiliation à l'échéance (ou impayé définitif) : retour au gratuit
+    evt = {"id": "evt_3", "type": "customer.subscription.deleted", "data": {"object": sub("canceled", "price_biz_m", "sub_2")}}
+    assert post(evt).json()["plan"] == "free"
+    assert api_free.get("/plan", headers=h).json()["plan"] == "free"
+    # prix inconnu : pas d'accès payant
+    evt = {"id": "evt_4", "type": "customer.subscription.updated", "data": {"object": sub("active", "price_autre")}}
+    assert post(evt).json()["plan"] == "free"
+    # simulation (sans clé Stripe) : le Checkout applique directement le palier, sans URL de paiement
+    r = c.post("/billing/checkout", json={"plan": "pro", "interval": "year"}, headers=h).json()
+    assert r == {"mode": "simulation", "plan": "pro", "url": None}
+    assert c.post("/billing/checkout", json={"plan": "business", "interval": "year"}, headers=h).status_code == 422
+    assert c.post("/billing/checkout", json={"plan": "pro"}, headers=h).status_code == 409
+    assert c.post("/billing/portal", headers=h).json()["detail"]["code"] == "no_subscription"
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET")
+    assert post({"id": "evt_5", "type": "x", "data": {"object": {}}}).status_code == 503
 
 
 def test_auth_pro_features(pipeline, api_free, monkeypatch):
@@ -454,10 +579,10 @@ def test_auth_pro_features(pipeline, api_free, monkeypatch):
     assert r.status_code == 200, r.text
     assert r.json()["user"]["plan"] == "pro" and r.json()["user"]["is_admin"] is True
     admin = {"Authorization": f"Bearer {r.json()['token']}"}
-    # un abonné Pro ne peut pas repasser lui-même en gratuit
-    r = c.put("/plan", json={"plan": "free"}, headers=admin)
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "downgrade_not_allowed"
-    assert api_free.get("/plan", headers=admin).json()["plan"] == "pro"
+    # compte de démonstration : sélecteur de palier libre (gratuit / Pro / Business), repart en Pro à la connexion
+    for plan in ("business", "free"):
+        assert c.put("/plan", json={"plan": plan}, headers=admin).status_code == 200
+        assert api_free.get("/plan", headers=admin).json()["plan"] == plan
     r = c.post("/login", json={"email": "admin", "password": "admin"})
     assert r.json()["user"]["plan"] == "pro"
     admin = {"Authorization": f"Bearer {r.json()['token']}"}
@@ -511,11 +636,27 @@ def test_auth_pro_features(pipeline, api_free, monkeypatch):
         st = {r["channel"]: r["status"] for r in fetch_all(cx, "SELECT channel, status FROM alert_deliveries")}
     assert st == {"email": "not_configured", "discord": "sent", "sms": "not_configured"}
 
-    # console développeur : la clé n'est montrée qu'une fois, donne l'accès Pro à l'API, révocable
+    # Pro : 3 webhooks Discord distincts au plus (Business : illimité)
+    with transaction() as cx:
+        slugs = [r[0] for r in cx.execute(text("SELECT slug FROM persons WHERE slug <> 'test-investor' ORDER BY id LIMIT 3"))]
+    for i, slug in enumerate(slugs):
+        r = c.put(f"/alerts/{slug}", json={"by_email": False, "discord_webhook": hook[:-1] + "bcd"[i]}, headers=h)
+        assert r.status_code == (409 if i == 2 else 200), (slug, r.text)
+    assert r.json()["detail"]["code"] == "webhook_limit"
+    assert c.put(f"/alerts/{slugs[2]}", json={"by_email": False, "discord_webhook": hook}, headers=h).status_code == 200
+
+    # console développeur (Business) : la clé n'est montrée qu'une fois, donne l'accès à l'API, révocable
+    assert c.post("/api-keys", json={"name": "script"}, headers=h).json()["detail"]["code"] == "business_required"
+    assert c.put("/plan", json={"plan": "business"}, headers=h).json()["plan"] == "business"
+    assert c.put("/plan", json={"plan": "pro"}, headers=h).json()["detail"]["code"] == "downgrade_not_allowed"
+    assert c.put(f"/alerts/{slugs[2]}", json={"by_email": False, "discord_webhook": hook[:-1] + "z"}, headers=h).status_code == 200
     k = c.post("/api-keys", json={"name": "script"}, headers=h).json()
-    assert k["key"].startswith("ftn_") and k["prefix"] == k["key"][:12]
+    assert k["key"].startswith("sk_live_") and k["prefix"] == k["key"][:12]
     listed = c.get("/api-keys", headers=h).json()
     assert len(listed) == 1 and "key" not in listed[0] and "key_hash" not in listed[0]
+    assert api_free.get("/insiders", headers={"X-API-Key": k["key"]}).status_code == 200
+    assert c.get("/api-keys", headers=h).json()[0]["month_requests"] == 1
+    assert c.get("/api-usage", headers=h).json()["monthly_quota"] == 100000
     assert api_free.get("/insiders", headers={"X-API-Key": k["key"]}).status_code == 200
     assert c.delete(f"/api-keys/{k['id']}", headers=admin).status_code == 204  # clé d'un autre : sans effet
     assert api_free.get("/insiders", headers={"X-API-Key": k["key"]}).status_code == 200

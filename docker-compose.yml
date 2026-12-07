@@ -54,7 +54,9 @@ services:
     restart: unless-stopped
     environment:
       <<: *python-env
-      JWT_SECRET: ${JWT_SECRET:?définissez JWT_SECRET dans .env}   # lecture du plan (Free/Pro) du visiteur
+      JWT_SECRET: ${JWT_SECRET:?définissez JWT_SECRET dans .env}   # lecture du plan (Gratuit/Pro/Business) du visiteur
+      API_MONTHLY_QUOTA: ${API_MONTHLY_QUOTA:-100000}  # clés API Business : requêtes / mois et / minute, par compte
+      API_PER_MINUTE: ${API_PER_MINUTE:-60}
     depends_on: *after-migrate
 
   auth:
@@ -67,7 +69,15 @@ services:
       JWT_TTL_HOURS: ${JWT_TTL_HOURS:-168}
       DEMO_ADMIN: ${DEMO_ADMIN:-true}                  # compte de démo admin / admin (Pro) — false en production
       DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-admin}
-      BILLING_MODE: ${BILLING_MODE:-simulation}        # simulation = bascule Free/Pro libre pour tester
+      BILLING_MODE: ${BILLING_MODE:-simulation}        # simulation = palier supérieur sans paiement ; stripe = Checkout + webhook
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_PRO_MONTHLY: ${STRIPE_PRICE_PRO_MONTHLY:-}
+      STRIPE_PRICE_PRO_YEARLY: ${STRIPE_PRICE_PRO_YEARLY:-}
+      STRIPE_PRICE_BUSINESS_MONTHLY: ${STRIPE_PRICE_BUSINESS_MONTHLY:-}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}  # retour après paiement Stripe
+      API_MONTHLY_QUOTA: ${API_MONTHLY_QUOTA:-100000}
+      API_PER_MINUTE: ${API_PER_MINUTE:-60}
       SMTP_HOST: ${SMTP_HOST:-}
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
     depends_on: *after-migrate

@@ -13,7 +13,7 @@ export function SearchResults() {
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
   const mode: Mode = params.get("mode") === "action" ? "action" : "personne";
-  const { money, t, lang } = useSession();
+  const { money, t, lang, plan } = useSession();
   const [persons, setPersons] = useState<PersonSummary[] | null>(null);
   const [holders, setHolders] = useState<{ securities: SecurityHit[]; holders: Holder[] } | null>(null);
 
@@ -26,7 +26,7 @@ export function SearchResults() {
       setHolders(null);
       api.holders(q).then(setHolders).catch(() => setHolders({ securities: [], holders: [] }));
     }
-  }, [q, mode]);
+  }, [q, mode, plan]);
 
   return (
     <div className="stack">
@@ -73,6 +73,7 @@ export function SearchResults() {
                           slug={p.slug}
                           name={p.full_name}
                           photo={p.photo_url}
+                          locked={p.locked}
                           sub={
                             <>
                               <CountryTag country={p.country} /> {orgLabel(lang, p.organization) || roleLabel(lang, p.role)}

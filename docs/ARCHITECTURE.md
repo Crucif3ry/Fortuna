@@ -91,7 +91,7 @@ Version texte :
 |---|---|---|---|
 | `gateway` | nginx + build Vite | **8080** (exposé) | point d'entrée unique, sert la SPA, route `/api` et `/auth`, en-têtes de sécurité, limitation des tentatives de connexion |
 | `api` | `services/api` | 8000 | API publique **en lecture seule** : profils, positions, opérations, secteurs, recherche, détenteurs, flux, change ; fonctions Pro (export CSV, surperformance, Insiders) |
-| `auth` | `services/auth` | 8001 | inscription / connexion (argon2 + JWT HS256), réglages (devise, langue), suivis, plan Free/Pro, alertes, clés API |
+| `auth` | `services/auth` | 8001 | inscription / connexion (argon2 + JWT HS256), réglages (devise, langue), suivis, plan Gratuit/Pro/Business + facturation Stripe (webhook), alertes, clés API |
 | `collector-us` | `services/collector` | — | `us_house`, `us_senate`, `us_oge` (STOCK Act, 278-T) |
 | `collector-sec` | `services/collector` | — | `sec_13f`, `sec_form4` (EDGAR, ≤ 10 req/s, User-Agent déclaré) |
 | `collector-eu` | `services/collector` | — | `fr_hatvp`, `uk_parliament`, `de_bafin`, `es_cnmv` |
@@ -109,6 +109,7 @@ sequenceDiagram
     participant A as auth
     participant P as api
     participant D as PostgreSQL
+    participant S as Stripe
 
     B->>G: POST /auth/login {identifiant ou e-mail, mot de passe}
     Note over G: limit_req 10/min/IP
@@ -123,27 +124,46 @@ sequenceDiagram
     P->>D: SELECT … (coupure 30 j si Free)
     P-->>B: {items, locked, history_days}
 
-    B->>G: PUT /auth/plan {plan: pro}  (BILLING_MODE=simulation)
-    G->>A: PUT /plan
-    A->>D: UPDATE users SET plan='pro'
+    B->>G: POST /auth/billing/checkout {plan: pro, interval: year}
+    alt BILLING_MODE=simulation
+        A->>D: UPDATE users SET plan='pro'
+    else BILLING_MODE=stripe
+        A-->>B: {url: Stripe Checkout}
+        B->>S: paiement (Stripe)
+        S->>G: POST /auth/billing/webhook (Stripe-Signature)
+        A->>D: billing_events (idempotence) · UPDATE users SET plan, stripe_customer_id, plan_until
+    end
 ```
+
+Facturation (`fortuna_common/billing.py`) : appels Stripe en httpx (Checkout, portail client, relecture d'abonnement),
+signature des webhooks vérifiée (HMAC-SHA256, 5 min), correspondance prix → palier par variables d'environnement
+(`STRIPE_PRICE_PRO_MONTHLY`, `STRIPE_PRICE_PRO_YEARLY`, `STRIPE_PRICE_BUSINESS_MONTHLY`). Le webhook est la seule source
+de vérité du plan payant ; un abonné ne redescend jamais lui-même (résiliation à l'échéance → `customer.subscription.deleted`).
 
 - **Un seul secret partagé** `JWT_SECRET` (≥ 32 caractères) : `auth` signe, `api` vérifie. Aucun appel
   réseau entre les deux.
-- **Clé API** (`X-API-Key: ftn_…`) : créée dans la console développeur (`POST /auth/api-keys`, Pro seulement,
-  5 actives max). Elle n'est montrée qu'une fois, puis seule son empreinte **SHA-256** est stockée (`api_keys.key_hash`).
-  `api` la résout en `Viewer(plan, via="api_key")`.
-- **Visiteur** = `fortuna_common.access.resolve_viewer` : Bearer valide → plan de l'utilisateur ; clé valide et non
-  révoquée → Pro ; sinon (anonyme, jeton expiré ou invalide) → **Free**.
+- **Clé API** (`X-API-Key: sk_live_…`) : créée dans la console développeur (`POST /auth/api-keys`, **Business**
+  seulement, 5 actives max). Elle n'est montrée qu'une fois, puis seule son empreinte **SHA-256** est stockée
+  (`api_keys.key_hash`). `api` la résout en `Viewer(plan, via="api_key", key_id)` et compte l'appel
+  (`access.count_api_call` : `api_usage_minute` / `api_usage`, quotas **par compte** 60 / min et 100 000 / mois →
+  HTTP 429, en-têtes `X-RateLimit-*`).
+- **Visiteur** = `fortuna_common.access.resolve_viewer` : Bearer valide → plan de l'utilisateur ; clé valide, non
+  révoquée et compte Business → Business ; sinon (anonyme, jeton expiré ou invalide, clé d'un compte redescendu) → **Gratuit**.
 
-## 4. Free / Pro : où sont les barrières
+## 4. Gratuit / Pro / Business : où sont les barrières
 
 ```mermaid
 flowchart TD
     R["Requête /api/*"] --> V{"resolve_viewer"}
     V -- "Bearer JWT (plan=pro)" --> PRO["Viewer pro"]
-    V -- "X-API-Key valide" --> PRO
+    V -- "Bearer JWT (plan=business)" --> BIZ["Viewer business"]
+    V -- "X-API-Key sk_live_ (compte Business)" --> Q{"quotas<br/>60 / min · 100 000 / mois"}
+    Q -- "dépassé" --> T["HTTP 429 rate_limited / quota_exceeded"]
+    Q --> BIZ
     V -- "anonyme / free / jeton invalide" --> FREE["Viewer free"]
+    BIZ --> PRO
+    BIZ --> B2["export massif /export/bulk.csv · clés API<br/>webhooks illimités (Pro : 3)"]
+    FREE --> T10["Top 10 des personnalités seulement<br/>autres fiches : locked, détail → 402 profile_locked"]
 
     FREE --> H["history_cutoff = aujourd'hui − 30 j<br/>lignes plus anciennes jamais envoyées,<br/>seul leur nombre <code>locked</code>"]
     FREE --> L["positions : 10 premières lignes,<br/>reste agrégé <code>locked_value_usd</code>"]

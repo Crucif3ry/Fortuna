@@ -66,7 +66,7 @@ export function Home() {
       })
       .then(setPersons)
       .catch(() => setPersons({ total: 0, items: [] }));
-  }, [country, category, sort, period, page]);
+  }, [country, category, sort, period, page, plan]); // gratuit : fiches hors Top 10 verrouillées
 
   useEffect(() => {
     api.recent({ country: country === "ALL" ? undefined : country, limit: 15 }).then(setFeed).catch(() => setFeed([]));
@@ -243,6 +243,7 @@ export function Home() {
                             slug={p.slug}
                             name={p.full_name}
                             photo={p.photo_url}
+                            locked={p.locked}
                             sub={
                               <>
                                 <CountryTag country={p.country} /> {orgLabel(lang, p.organization) || roleLabel(lang, p.role)}

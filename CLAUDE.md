@@ -8,7 +8,7 @@ Fortuna collecte les **déclarations officielles** d'achats/ventes d'actions et 
 influentes (élus, investisseurs, dirigeants) aux **États-Unis, Canada, Royaume-Uni, France, Allemagne, Espagne
 et Italie**, les stocke dans **PostgreSQL**, calcule portefeuilles / valorisation / performance / flux, et les
 affiche dans une app web (profils avec photo et camembert, activité achats/ventes, historique, secteurs,
-recherche par nom ou par action, comptes utilisateurs avec devise et langue, offre **Free / Pro**).
+recherche par nom ou par action, comptes utilisateurs avec devise et langue, offre **Gratuit / Pro / Business**).
 
 Langue du projet : **français** (commentaires, messages de log). Code et identifiants en anglais.
 Interface bilingue **FR / EN** (`services/frontend/src/i18n.ts`).
@@ -18,8 +18,8 @@ Interface bilingue **FR / EN** (`services/frontend/src/i18n.ts`).
 ```
 gateway (nginx + React build)  :8080   /api/* -> api:8000   /auth/* -> auth:8001   /* -> SPA
 api            services/api        FastAPI, lecture seule (profils, positions, secteurs, recherche, détenteurs) + limites
-                                   du plan (JWT ou X-API-Key), export CSV, surperformance, vue Insiders
-auth           services/auth       FastAPI, comptes (argon2 + JWT HS256), réglages, suivis, plan, alertes, clés API
+                                   du plan (JWT ou X-API-Key sk_live_ + quotas), export CSV / massif, surperformance, Insiders
+auth           services/auth       FastAPI, comptes (argon2 + JWT HS256), réglages, suivis, plan + facturation Stripe, alertes, clés API
 collector-us   services/collector  SOURCES=us_house,us_senate,us_oge   (STOCK Act, OGE 278-T : Président, ministres)
 collector-sec  services/collector  SOURCES=sec_13f,sec_form4            (SEC EDGAR)
 collector-eu   services/collector  SOURCES=fr_hatvp,uk_parliament,de_bafin,es_cnmv[,fr_amf]
@@ -31,7 +31,7 @@ common         services/common     package partagé fortuna_common (config, DB, 
 frontend       services/frontend   React 18 + Vite + TS + Recharts (servi par gateway)
 ```
 
-Plan détaillé (diagrammes services, JWT / clés API, barrières Free/Pro, flux) : `docs/ARCHITECTURE.md`.
+Plan détaillé (diagrammes services, JWT / clés API, barrières Gratuit/Pro/Business, Stripe, flux) : `docs/ARCHITECTURE.md`.
 
 Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `market` surveille
 `ingest_runs` (toutes les `WATCH_MINUTES`) et recalcule dès qu'un collecteur a inséré des lignes.
@@ -109,13 +109,18 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   quantité × cours de clôture du jour (`amount_est` + `est_currency` dans les listes d'opérations, affiché « ≈ » par
   `<Amount>`) ; le même repli est dans `TX_USD` (volumes, mensuel, secteurs, Insiders).
 
-### Offre Free / Pro (`fortuna_common/access.py`)
-- Plan dans `users.plan` (free | pro). L'API identifie le visiteur par `Authorization: Bearer` (même `JWT_SECRET`
-  que auth) ou `X-API-Key` (empreinte SHA-256 dans `api_keys`, Pro seulement) ; anonyme ou jeton invalide = gratuit.
-- **Gratuit** : opérations des `FREE_HISTORY_DAYS`=30 derniers jours seulement (`history_cutoff` : les plus anciennes
+### Offre Gratuit / Pro / Business (`fortuna_common/access.py`, `fortuna_common/billing.py`, migration 013)
+- Plan dans `users.plan` (free | pro | business) ; `Viewer.pro` = pro **ou** business, `Viewer.business`. L'API identifie le
+  visiteur par `Authorization: Bearer` (même `JWT_SECRET` que auth) ou `X-API-Key: sk_live_…` (empreinte SHA-256 dans
+  `api_keys`, **Business seulement** : la clé d'un compte redescendu = visiteur anonyme) ; anonyme ou jeton invalide = gratuit.
+- **Gratuit** : **Top 10 des personnalités** (`FREE_PROFILES`, `FREE_TOP_SQL` : `persons.free_pinned` d'abord, puis les plus
+  suivies, puis valeur + flux) ; les autres fiches sont listées avec `locked: true` (🔒) et leur détail (`positions`,
+  `transactions`, `activity`, `sectors`, `unlisted`, `performance`) répond **402 `profile_locked`** (`check_profile`) ;
+  `/persons/{slug}` renvoie l'identité et les compteurs, valorisation et performances à `null`. Dans le Top 10 :
+  opérations des `FREE_HISTORY_DAYS`=30 derniers jours seulement (`history_cutoff` : les plus anciennes
   ne sont **jamais envoyées**, seulement leur nombre `locked` → lignes floutées factices côté UI), `FREE_POSITIONS`=10
   lignes de portefeuille (reste agrégé `locked_value_usd`), dernière photo 13F/HATVP seulement. Agrégats (KPI de flux,
-  graphique mensuel, secteurs) visibles par tous. Courbe de performance : rendement brut **1 an** sans indice ni
+  graphique mensuel, secteurs) visibles. Courbe de performance : rendement brut **1 an** sans indice ni
   mode ajusté (`locked: true`, ces champs ne sont jamais envoyés ; 3 / 5 ans → 402).
 - **Pro** (sinon HTTP 402 `{"code": "pro_required"}`) : historique complet, `/persons/{slug}/export.csv`
   (`kind=positions|transactions`, cellules neutralisées contre l'injection de formules), `/persons/{slug}/performance`
@@ -129,15 +134,28 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   top 5 sénateurs / représentants US, dirigeants US / européens qui achètent sur 90 j, convergence ≥ 5) ;
   `/insiders` (Form 4 / BaFin / CNMV / AMF par secteur + consensus = ≥ 2 dirigeants acheteurs sans vente nette),
   alertes `/auth/alerts` (e-mail SMTP, webhook Discord restreint à discord.com + test, SMS Twilio ; envoi par
-  `market/alerts.py` toutes les `ALERTS_EVERY_MINUTES`), console développeur `/auth/api-keys` (clé montrée une fois).
-- Tarifs (`pages/Pricing.tsx::PRO_PRICE_EUR`) : Pro **5 € / mois sans engagement ou 30 € / an**, affichés en euros (devise de
-  facturation) avec l'équivalent indicatif dans la devise de l'utilisateur.
-- `BILLING_MODE=simulation` : `PUT /auth/plan` passe de gratuit à Pro (toggle de l'en-tête) ; **un abonné Pro ne peut pas
-  repasser lui-même en gratuit** (HTTP 409 `downgrade_not_allowed`, badge « Pro » à la place du toggle) : la fin
-  d'abonnement viendra du prestataire de paiement. Brancher un vrai
-  paiement = mettre à jour `users.plan` depuis le webhook du prestataire et passer `BILLING_MODE` à autre chose.
+  `market/alerts.py` toutes les `ALERTS_EVERY_MINUTES`, plans pro et business) ; Pro : **3 webhooks Discord distincts**
+  au plus (409 `webhook_limit`), Business illimité.
+- **Business** (sinon 402 `business_required`, `require_business` dans api et auth) : tout Pro + console développeur
+  `/auth/api-keys` (clé `sk_live_…` montrée une fois, 5 actives, `month_requests` par clé, `GET /auth/api-usage`),
+  quotas **par compte** `API_MONTHLY_QUOTA`=100 000 / mois et `API_PER_MINUTE`=60 (compteurs en base `api_usage` /
+  `api_usage_minute`, `access.count_api_call`, HTTP 429 `quota_exceeded` / `rate_limited` + `Retry-After`, en-têtes
+  `X-RateLimit-*`), export massif `GET /export/bulk.csv?kind=persons|positions|transactions[&since=&country=]`
+  (500 000 lignes max, en-tête `X-Rows`). Bots Discord / Telegram en marque blanche : lot suivant.
+- Tarifs (`pages/Pricing.tsx::PRO_PRICE_EUR`, `BUSINESS_PRICE_EUR`) : Pro **10 € / mois sans engagement ou 100 € / an**,
+  Business **149 € / mois**, affichés en euros (devise de facturation) avec l'équivalent indicatif dans la devise de l'utilisateur.
+- `BILLING_MODE=simulation` (défaut) : `POST /auth/billing/checkout` et `PUT /auth/plan` appliquent tout de suite un palier
+  **supérieur** ; un abonné ne redescend pas lui-même (HTTP 409 `downgrade_not_allowed`, badge « ★ Pro / Business » à la
+  place du sélecteur), seul le compte de démo `admin` choisit librement Gratuit / Pro / Biz (sélecteur de l'en-tête).
+- **Stripe prêt** (`BILLING_MODE=stripe` + `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO_MONTHLY`,
+  `STRIPE_PRICE_PRO_YEARLY`, `STRIPE_PRICE_BUSINESS_MONTHLY`, `PUBLIC_URL`) : checkout → URL Stripe Checkout
+  (`client_reference_id` = id utilisateur), `POST /auth/billing/portal` → portail client ; **webhook**
+  `POST /auth/billing/webhook` = seule source de vérité de `users.plan` : signature `Stripe-Signature` vérifiée (HMAC,
+  300 s), idempotent (`billing_events`), `checkout.session.completed` (abonnement relu chez Stripe),
+  `customer.subscription.created|updated|deleted` (statut actif/trialing/past_due + prix connu → palier, sinon gratuit) ;
+  `stripe_customer_id`, `billing_interval`, `plan_until` dans `users`. Appels Stripe en httpx (pas de SDK).
 - Compte de démo `admin` / `admin` (Pro, `is_admin`) créé au démarrage d'auth si `DEMO_ADMIN=true` (défaut du
-  compose), remis en Pro à chaque connexion : **`DEMO_ADMIN=false` en production**. La connexion accepte l'e-mail ou l'identifiant (`users.username`).
+  compose), remis en Pro à chaque connexion s'il était repassé en gratuit : **`DEMO_ADMIN=false` en production**. La connexion accepte l'e-mail ou l'identifiant (`users.username`).
 
 ## Sources (gratuites, publiques, officielles)
 
@@ -210,13 +228,14 @@ Migrations appliquées :
 | 010_convergence | `convergence_scores`, alertes `min_convergence` |
 | 011_perf_3y | `person_stats.perf_3y` |
 | 012_committees | `committees`, `person_committees`, alertes `only_committee` |
+| 013_tiers_billing | palier `business`, colonnes Stripe, `billing_events`, `persons.free_pinned`, `api_usage(_minute)` |
 
-La prochaine migration est la 013.
+La prochaine migration est la 014.
 
-État des tests : 50 tests unitaires (collector + market) et 26 tests d'intégration, tous verts.
+État des tests : 52 tests unitaires (collector + market) et 28 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
-- vrai paiement : webhook du prestataire → `users.plan`, puis `BILLING_MODE` ≠ simulation ;
+- vrai paiement : Stripe est prêt, il reste à créer les produits / prix et à renseigner les clés (`BILLING_MODE=stripe`) ;
 - fournisseur de cours compatible datacenter ;
 - AMF BDIF : toujours désactivé, faute d'URL de listing documentée ;
 - Canada / Italie : élus non couverts (pas de source gratuite).
@@ -236,7 +255,7 @@ Pistes ouvertes (non faites) :
   - vérifier l'interface dans un vrai navigateur (Playwright est préinstallé), en FR et en EN, à 1360 / 1024 / 390 px, sans décalage au changement de langue ;
   - mettre à jour ce fichier et `docs/ARCHITECTURE.md`.
 - **Comptes de test** :
-  - `admin` / `admin` = démo Pro ;
+  - `admin` / `admin` = démo Pro, sélecteur Gratuit / Pro / Biz libre (le revoir en Pro après les captures) ;
   - visiteur déconnecté = gratuit ;
   - un compte gratuit créé par l'inscription.
 - **Conteneur cloud sans accès direct au réseau Docker** : construire les images avec `docker build --network host`, puis `docker compose up -d --no-deps <service>`. Si `dockerd` s'arrête, le relancer puis faire `docker compose start`.
@@ -335,7 +354,10 @@ pytest tests/integration/test_pipeline.py::test_<nom> -x   # nécessite postgres
 - Tests d'intégration auth : la limitation des tentatives est en mémoire, `mod._attempts.clear()` entre deux scénarios.
 - Playwright : l'en-tête contient un champ de recherche, viser le formulaire par `main form input` ; prévoir des
   expressions FR|EN dans les sélecteurs par nom.
-- Un abonné Pro ne peut plus repasser en gratuit par l'API : pour tester un retour au gratuit, modifier `users.plan` en base.
+- Un abonné (non admin) ne redescend pas de palier par l'API : pour tester un retour au gratuit, modifier `users.plan` en base.
+- Tests d'intégration : la fixture `api_free` épingle toutes les personnes (`free_pinned`) pour que le Top 10 gratuit ne
+  verrouille pas les fiches de la fixture ; le verrouillage est testé à part (`test_free_top10_profiles`).
+- Base de démo : 14 personnes fictives, les 4 plus petites sont hors Top 10 (fiche verrouillée en gratuit).
 - Playwright : chaque script se connecte (`/auth/login`) ; après une dizaine d'exécutions la limitation des tentatives
   (en mémoire) renvoie une erreur et la page s'affiche en **gratuit** → redémarrer auth avant de reprendre des captures.
 - Playwright + compte `admin` : la langue est enregistrée **côté serveur** à chaque bascule FR/EN ; un script qui bascule

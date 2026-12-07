@@ -4,20 +4,22 @@ import { api, ApiError, type AlertConfig, type Convergence, type Plan } from "..
 import { useSession } from "../session";
 import { Tw } from "./ui";
 
-export function ProBadge() {
-  return <span className="pro-badge">PRO</span>;
+export function ProBadge({ plan = "pro" }: { plan?: "pro" | "business" }) {
+  return <span className={`pro-badge ${plan}`}>{plan === "business" ? "BUSINESS" : "PRO"}</span>;
 }
 
-/** Bascule de démonstration Free / Pro (abonnement simulé côté serveur). */
+const PLANS: Plan[] = ["free", "pro", "business"];
+
+/** Sélecteur de palier (abonnement simulé côté serveur) : Gratuit / Pro / Business. Un abonné ne redescend pas lui-même
+ *  (refusé aussi par le serveur) : badge à la place ; seul le compte de démonstration (admin) choisit librement. */
 export function PlanToggle() {
   const { plan, setPlan, user, t } = useSession();
   const nav = useNavigate();
   const [busy, setBusy] = useState(false);
-  if (plan === "pro")
-    // abonné Pro : pas de retour au gratuit depuis l'interface (refusé aussi par le serveur)
+  if (plan !== "free" && !user?.is_admin)
     return (
-      <Link to="/reglages" className="plan-badge-pro" title={t("plan.proActive")}>
-        ★ Pro
+      <Link to="/reglages" className={`plan-badge-pro ${plan}`} title={t(plan === "business" ? "plan.businessActive" : "plan.proActive")}>
+        ★ {plan === "business" ? "Business" : "Pro"}
       </Link>
     );
   const choose = async (p: Plan) => {
@@ -35,7 +37,7 @@ export function PlanToggle() {
   };
   return (
     <div className="plan-toggle" role="radiogroup" aria-label={t("plan.toggle")} title={user ? t("plan.toggleHelp") : t("plan.loginForPro")}>
-      {(["free", "pro"] as const).map((p) => (
+      {PLANS.map((p) => (
         <button
           key={p}
           type="button"
@@ -45,7 +47,7 @@ export function PlanToggle() {
           disabled={busy}
           onClick={() => choose(p)}
         >
-          {p === "pro" ? "Pro" : <Tw k="plan.free" />}
+          {p === "free" ? <Tw k="plan.free" /> : p === "pro" ? "Pro" : <span title="Business">Biz</span>}
         </button>
       ))}
     </div>
