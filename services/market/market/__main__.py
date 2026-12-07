@@ -21,7 +21,7 @@ from fortuna_common.http import RateLimitedClient
 from fortuna_common.logs import setup_logging
 from fortuna_common.migrate import wait_for_db
 
-from . import alerts, committees, convergence, jobs, photos
+from . import alerts, committees, convergence, digest, jobs, photos
 
 log = logging.getLogger("market")
 _running = threading.Lock()
@@ -143,8 +143,9 @@ def on_new_data() -> None:
 def main() -> None:
     setup_logging()
     ap = argparse.ArgumentParser(prog="market")
-    ap.add_argument("cmd", choices=["pipeline", "analytics", "schedule", "photos", "curate", "committees"])
+    ap.add_argument("cmd", choices=["pipeline", "analytics", "schedule", "photos", "curate", "committees", "digest"])
     ap.add_argument("folder", nargs="?", help="dossier de photos <slug>.jpg (commande photos)")
+    ap.add_argument("--force", action="store_true", help="digest : envoyer tout de suite le numéro de la semaine écoulée")
     args = ap.parse_args()
     wait_for_db()
     if args.cmd == "pipeline":
@@ -160,6 +161,8 @@ def main() -> None:
         jobs.curate_all()
     elif args.cmd == "committees":
         committees_job()
+    elif args.cmd == "digest":
+        log.info("Récap des Insiders : %d envoi(s)", digest.send_weekly(force=args.force))
     else:
         s = BlockingScheduler(timezone="UTC")
         if os.environ.get("RUN_ON_START", "true").lower() == "true":
@@ -178,6 +181,8 @@ def main() -> None:
                   max_instances=1, coalesce=True, id="committees")
         s.add_job(alerts.dispatch, IntervalTrigger(minutes=int(os.environ.get("ALERTS_EVERY_MINUTES", "5"))),
                   max_instances=1, coalesce=True, id="alerts")
+        # récap hebdomadaire : vérifié toutes les heures, envoyé le lundi à DIGEST_HOUR h (Paris), une fois par abonné
+        s.add_job(digest.send_weekly, IntervalTrigger(hours=1), max_instances=1, coalesce=True, id="digest")
         log.info("Service market planifié")
         s.start()
 

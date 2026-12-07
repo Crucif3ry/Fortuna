@@ -15,6 +15,7 @@ from fortuna_common.access import (FREE_HISTORY_DAYS, FREE_POSITIONS, FREE_PROFI
 from fortuna_common.db import fetch_all, fetch_one, get_engine
 from fortuna_common.logs import setup_logging
 from fortuna_common.pea import pea_eligible
+from fortuna_common.sqlfrag import EST_AMOUNT, TX_USD
 from fortuna_common.copytrade import Target, allocate, orders_text
 from fortuna_common.replay import Event, aligned, replay_index, total_return
 
@@ -39,29 +40,6 @@ SOURCES = {
     "es_cnmv": {"label": "CNMV — Notificaciones de directivos",
                 "url": "https://www.cnmv.es/portal/Consultas/Directivos-Consulta.aspx"},
 }
-
-def _fx(cur: str) -> str:
-    return f"""(CASE WHEN {cur} = 'USD' THEN 1 ELSE (SELECT f.rate_usd FROM fx_rates f WHERE f.currency = {cur}
-               AND f.date <= t.tx_date ORDER BY f.date DESC LIMIT 1) END)"""
-
-
-# cours de clôture du titre au jour de l'opération (ou le dernier connu avant), devise de cotation
-# (à défaut, titre coté après l'opération : premier cours connu)
-CLOSE_AT = """COALESCE((SELECT pr.close FROM prices pr WHERE pr.security_id = t.security_id AND pr.date <= t.tx_date
-                        ORDER BY pr.date DESC LIMIT 1),
-                       (SELECT pr.close FROM prices pr WHERE pr.security_id = t.security_id AND pr.date > t.tx_date
-                        ORDER BY pr.date LIMIT 1))"""
-SEC_CUR = "(SELECT sc.currency FROM securities sc WHERE sc.id = t.security_id)"
-# montant estimé quand la déclaration ne donne ni montant ni prix (exercice, don, attribution, vente sans prix
-# déclaré…) : quantité x cours de clôture du jour, comme pour les volumes calculés par market
-EST_AMOUNT = f"""(CASE WHEN t.amount IS NULL AND t.price IS NULL AND t.shares IS NOT NULL
-                 THEN t.shares * {CLOSE_AT} END)"""
-
-# montant d'une opération en USD : montant déclaré (milieu de fourchette), sinon quantité x prix déclaré,
-# sinon quantité x cours de clôture du jour
-TX_USD = f"""COALESCE(COALESCE(t.amount, t.shares * t.price) * {_fx('t.currency')},
-                      t.shares * {CLOSE_AT} * {_fx(SEC_CUR)})"""
-
 
 # commission de l'élu dont la juridiction couvre le secteur du titre (badge « Commission ») : à joindre après
 # `securities s`, colonnes committee_fr / committee_en (NULL sinon)
@@ -573,6 +551,32 @@ def export_csv(slug: str, kind: Literal["positions", "transactions"] = "position
         w.writerow([_csv_cell(r.get(c)) for c in cols])
     return Response(content="﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="fortuna-{p["slug"]}-{kind}.csv"'})
+
+
+@app.get("/digest/issues")
+def digest_issues(conn: Connection = Depends(db), limit: int = Query(8, ge=1, le=52)):
+    """Archive publique du « Récap des Insiders » : semaines publiées, la plus récente d'abord."""
+    return fetch_all(conn, """SELECT week, jsonb_array_length(data->'top') AS n_top
+                              FROM digest_issues ORDER BY week DESC LIMIT :l""", l=limit)
+
+
+@app.get("/digest/latest")
+def digest_latest(week: date | None = None, conn: Connection = Depends(db)):
+    """Un numéro du récap (le dernier par défaut) : données du gabarit, identiques à l'e-mail envoyé."""
+    row = fetch_one(conn, """SELECT week, data, image IS NOT NULL AS has_image, n_sent, created_at FROM digest_issues
+                             WHERE (CAST(:w AS date) IS NULL OR week = :w) ORDER BY week DESC LIMIT 1""", w=week)
+    if not row:
+        raise HTTPException(404, "Aucun numéro publié")
+    return {**row["data"], "has_image": row["has_image"], "published_at": row["created_at"],
+            "card_url": f"/api/digest/{row['week']}/card.png" if row["has_image"] else None}
+
+
+@app.get("/digest/{week}/card.png")
+def digest_card(week: date, conn: Connection = Depends(db)):
+    row = fetch_one(conn, "SELECT image FROM digest_issues WHERE week = :w", w=week)
+    if not row or not row["image"]:
+        raise HTTPException(404, "Pas de carte")
+    return Response(bytes(row["image"]), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
 
 BULK_MAX_ROWS = 500_000

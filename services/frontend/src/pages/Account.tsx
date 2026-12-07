@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
-import { api, ApiError, type AlertRow, type ApiKey, type ApiUsage, type BillingInfo, type UserSettings } from "../api";
+import { api, ApiError, type AlertRow, type ApiKey, type ApiUsage, type BillingInfo, type Branding, type UserSettings } from "../api";
 import { PlanToggle, ProBadge } from "../components/pro";
 import { Avatar, Card, Empty, Tw } from "../components/ui";
 import { COUNTRIES, countryLabel, fmtDate, fmtNumber } from "../format";
 import { CURRENCIES, useSession } from "../session";
+import { DigestSignup } from "./Recap";
 
 const CURRENCY_NAMES: Record<string, { fr: string; en: string }> = {
   USD: { fr: "Dollar US", en: "US dollar" },
@@ -233,7 +234,19 @@ export function SettingsPage() {
           <PlanCard />
 
           <AlertsCard />
+          <Card title={t("digest.cardTitle")} subtitle={t("recap.homeText")}>
+            <DigestSignup compact />
+            <p className="small">
+              <Link to="/recap">{t("recap.seeLast")}</Link>
+            </p>
+          </Card>
+          <BrandingCard />
           <DevConsole />
+          {user.is_admin && (
+            <p className="small">
+              <Link to="/boite-envoi">{t("outbox.link")}</Link>
+            </p>
+          )}
 
           <Card title={t("settings.profile")}>
             <div className="avatar-edit">
@@ -425,6 +438,108 @@ function PlanCard() {
         </button>
       )}
       {err && <p className="form-error">{err}</p>}
+    </Card>
+  );
+}
+
+/** Marque blanche (Business) : nom affiché + bot Telegram de l'abonné (jeton jamais renvoyé, seulement son indice). */
+function BrandingCard() {
+  const { isBusiness, t } = useSession();
+  const [b, setB] = useState<Branding | null>(null);
+  const [name, setName] = useState("");
+  const [token, setToken] = useState("");
+  const [chat, setChat] = useState("");
+  const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const load = (x: Branding) => {
+    setB(x);
+    setName(x.brand_name ?? "");
+    setChat(x.telegram_chat_id ?? "");
+    setToken("");
+  };
+  useEffect(() => {
+    if (isBusiness) api.branding().then(load).catch(() => setB(null));
+  }, [isBusiness]);
+  const title = (
+    <>
+      {t("brand.title")} <ProBadge plan="business" />
+    </>
+  );
+  if (!isBusiness)
+    return (
+      <Card title={title}>
+        <p className="muted" id="marque-blanche">
+          {t("brand.subtitle")} <Link to="/tarifs">{t("dev.cta")} →</Link>
+        </p>
+      </Card>
+    );
+  const act = async (fn: () => Promise<string>) => {
+    setMsg(null);
+    try {
+      setMsg({ kind: "ok", text: await fn() });
+    } catch (e) {
+      setMsg({ kind: "err", text: e instanceof ApiError ? e.message : t("auth.network") });
+    }
+  };
+  const save = (e: { preventDefault(): void }, tok?: string) => {
+    e.preventDefault();
+    return act(async () => {
+      load(await api.saveBranding({ brand_name: name.trim() || null, telegram_bot_token: tok ?? token.trim(), telegram_chat_id: chat.trim() || null }));
+      return t("brand.saved");
+    });
+  };
+  return (
+    <Card title={title} subtitle={t("brand.subtitle")}>
+      <form className="form" id="marque-blanche" onSubmit={save}>
+        <div className="form-grid">
+        <label>
+          <span>{t("brand.name")}</span>
+          <input value={name} maxLength={40} placeholder={t("brand.namePh")} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label>
+          <span>{t("brand.chat")}</span>
+          <input value={chat} placeholder="@mon_canal / -100…" onChange={(e) => setChat(e.target.value)} />
+        </label>
+        </div>
+        <label>
+          <span>{t("brand.token")}</span>
+          <input
+            type="password"
+            autoComplete="off"
+            value={token}
+            placeholder={b?.telegram_token_hint ? t("brand.tokenKeep", { hint: b.telegram_token_hint }) : "123456:ABC…"}
+            onChange={(e) => setToken(e.target.value)}
+          />
+          <small className="muted">{t("brand.tokenHelp")}</small>
+        </label>
+        <div className="btn-row">
+          <button type="submit" className="btn btn-gold">
+            <Tw k="brand.save" />
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={!b?.telegram_token_hint || !b?.telegram_chat_id}
+            onClick={() =>
+              act(async () => {
+                const r = await api.testTelegram();
+                return t("brand.testOk", { status: t(r.status === "sent" ? "outbox.sent" : "outbox.kept") });
+              })
+            }
+          >
+            <Tw k="brand.test" />
+          </button>
+          {b?.telegram_token_hint && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => save(e, "-")}>
+              <Tw k="brand.tokenRemove" />
+            </button>
+          )}
+        </div>
+        {msg && (
+          <p className={msg.kind === "ok" ? "form-ok small" : "form-error small"} role="status">
+            {msg.text}
+          </p>
+        )}
+      </form>
     </Card>
   );
 }

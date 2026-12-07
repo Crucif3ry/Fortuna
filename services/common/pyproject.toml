@@ -19,5 +19,5 @@ build-backend = "setuptools.build_meta"
 packages = ["fortuna_common"]
 
 [tool.setuptools.package-data]
-fortuna_common = ["*.yaml"]
+fortuna_common = ["*.yaml", "fonts/*"]
 

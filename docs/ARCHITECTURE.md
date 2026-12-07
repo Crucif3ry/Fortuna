@@ -26,7 +26,7 @@ flowchart LR
         CUS["collector-us"]
         CSEC["collector-sec"]
         CEU["collector-eu"]
-        MARKET["market<br/>enrichissement · cours · calcul<br/>photos · alertes"]
+        MARKET["market<br/>enrichissement · cours · calcul<br/>photos · alertes · récap"]
         MIG["migrate<br/>(one-shot)"]
         DB[("PostgreSQL 16")]
     end
@@ -162,7 +162,7 @@ flowchart TD
     Q --> BIZ
     V -- "anonyme / free / jeton invalide" --> FREE["Viewer free"]
     BIZ --> PRO
-    BIZ --> B2["export massif /export/bulk.csv · clés API<br/>webhooks illimités (Pro : 3)"]
+    BIZ --> B2["export massif /export/bulk.csv · clés API<br/>webhooks illimités (Pro : 3)<br/>marque blanche Discord / Telegram + cartes PNG"]
     FREE --> T10["Top 10 des personnalités seulement<br/>autres fiches : locked, détail → 402 profile_locked"]
 
     FREE --> H["history_cutoff = aujourd'hui − 30 j<br/>lignes plus anciennes jamais envoyées,<br/>seul leur nombre <code>locked</code>"]
@@ -236,13 +236,32 @@ flowchart LR
 |---|---|---|
 | `pipeline` | cron (`PRICES_CRON`, 22 h 30 UTC en semaine) + dès qu'un collecteur insère (`WATCH_MINUTES`) | recalcul ciblé des personnes touchées, change, enrichissement court (`ENRICH_FIRST_MINUTES`), cours des titres jamais cotés, recalcul ciblé ; puis enrichissement complet, cours (`PRICE_WORKERS` en parallèle), calcul complet, rattrapage 5 ans, indices |
 | `photos_job` | démarrage puis `PHOTOS_EVERY_MINUTES` (30) | portraits officiels / Wikidata → vignette 320 px dans `person_photos`, servie par `/api/persons/{slug}/photo` (le navigateur ne contacte jamais l'hôte d'origine) ; sans portrait : initiales. Ordre : profils suivis, élus, poids ; candidats Wikidata chargés par lots de 50 ; pause croissante sur 429 (`PHOTOS_MAX_PAUSE_SECONDS`) ; portraits mis en cache par paquets de 10 au fil de l'eau |
-| `alerts.dispatch` | `ALERTS_EVERY_MINUTES` (5) | nouvelles opérations des personnes suivies → e-mail (SMTP), webhook Discord (hôte discord.com uniquement), SMS (Twilio) ; filtres achats, marché libre, convergence, secteur de commission ; journal `alert_deliveries` |
+| `alerts.dispatch` | `ALERTS_EVERY_MINUTES` (5) | nouvelles opérations des personnes suivies → e-mail (Resend ou SMTP), webhook Discord (hôte discord.com uniquement), SMS (Twilio), Telegram (bot de l'abonné, Business) ; Business : nom de marque + carte PNG ; filtres achats, marché libre, convergence, secteur de commission ; journal `alert_deliveries` ; chaque message passe par la boîte d'envoi (`outbox`) |
+| `digest` | toutes les heures (envoi le lundi à `DIGEST_HOUR` h, `DIGEST_TZ`) | « Le Récap des Insiders » : top 5 des achats au marché libre de la semaine publiée, gabarits FR / EN sans texte généré + carte PNG ; un numéro par semaine (`digest_issues`), une fois par abonné confirmé (`last_sent_week`) |
 | `committees_job` | démarrage puis `COMMITTEES_EVERY_HOURS` (168) | commissions du Congrès (congress-legislators) → `committees`, `person_committees` ; secteurs régulés d'après `market/committee_sectors.yaml` (badge « Commission » sur les opérations d'un élu dans un de ces secteurs) |
+
+### Envois sortants : boîte d'envoi et cartes
+
+```mermaid
+flowchart LR
+    A["alerts.dispatch / digest / auth (confirmation, tests)"] --> D["outbox.deliver"]
+    D --> P{"fournisseur configuré ?"}
+    P -- "oui" --> S["Resend / SMTP · Twilio · Discord · Telegram"]
+    S -- "OK" --> OK["outbox : sent"]
+    S -- "erreur" --> KO["outbox : failed + détail"]
+    P -- "non, DEMO_OUTBOX=true" --> DEMO["outbox : outbox (démo)"]
+    C["cards.render_card (Pillow, Inter / Fraunces)"] -.-> A
+    DEMO --> ADM["/boite-envoi (admin)"]
+    OK --> ADM
+```
 
 ## 7. Sécurité, en bref
 
 - Mots de passe **argon2** ; JWT HS256 avec expiration (`JWT_TTL_HOURS`) ; `JWT_SECRET` obligatoire.
 - Tentatives de connexion limitées dans nginx (10/min/IP) et en mémoire dans `auth`.
 - SQL paramétré (`text()` + paramètres nommés) ; export CSV neutralisé contre l'injection de formules.
-- Webhooks restreints à `discord.com` / `discordapp.com` (pas de SSRF vers le réseau interne).
+- Webhooks restreints à `discord.com` / `discordapp.com` (pas de SSRF vers le réseau interne) ; Telegram : jeton et
+  identifiant de discussion validés par expression régulière, jeton jamais renvoyé au navigateur ni écrit dans les erreurs.
+- Récap : double opt-in pour les anonymes, désinscription en un clic par jeton aléatoire ; HTML des e-mails échappé,
+  affiché côté admin dans une iframe `sandbox` avec CSP.
 - `DEMO_ADMIN=false` et un vrai `BILLING_MODE` en production.

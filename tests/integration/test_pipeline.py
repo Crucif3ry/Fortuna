@@ -610,7 +610,7 @@ def test_auth_pro_features(pipeline, api_free, monkeypatch):
     assert r.status_code == 200 and r.json()["sms_number"] == "+33612345678"
     assert [a["slug"] for a in c.get("/alerts", headers=h).json()["alerts"]] == ["test-investor"]
     sent = []
-    monkeypatch.setattr(notify, "send_discord", lambda url, msg: sent.append((url, msg)))
+    monkeypatch.setattr(notify, "send_discord", lambda url, msg, **kw: sent.append((url, msg)))
     assert c.post("/alerts/test-discord", json={"webhook": hook}, headers=h).json() == {"ok": True}
     assert sent and sent[0][0] == hook
     assert c.post("/alerts/test-discord", json={"webhook": "http://169.254.169.254/latest"}, headers=h).status_code == 422
@@ -627,14 +627,15 @@ def test_auth_pro_features(pipeline, api_free, monkeypatch):
                                                      amount, currency) VALUES (:p, 'sec_form4', 'alert-test', current_date,
                                                      'BUY', 'Test Corp', 50000, 'USD')"""), {"p": pid})
     sent.clear()
-    monkeypatch.setattr(notify, "send_discord", lambda url, msg: sent.append(msg))
+    monkeypatch.setattr(notify, "send_discord", lambda url, msg, **kw: sent.append(msg))
     monkeypatch.delenv("SMTP_HOST", raising=False)
     assert alerts.dispatch() == 1
     assert len(sent) == 1 and "Test Corp" in sent[0] and "▲ Achat" in sent[0]
     assert alerts.dispatch() == 0  # déjà envoyée
     with transaction() as cx:
         st = {r["channel"]: r["status"] for r in fetch_all(cx, "SELECT channel, status FROM alert_deliveries")}
-    assert st == {"email": "not_configured", "discord": "sent", "sms": "not_configured"}
+    # sans fournisseur : e-mail et SMS gardés dans la boîte d'envoi de démonstration (rien n'est envoyé)
+    assert st == {"email": "outbox", "discord": "sent", "sms": "outbox"}
 
     # Pro : 3 webhooks Discord distincts au plus (Business : illimité)
     with transaction() as cx:
@@ -994,9 +995,147 @@ def test_committee_badges(api, monkeypatch):
                               VALUES (:p, :s, 'us_house', :r, current_date, 'BUY', :r, 1000, 'USD')"""),
                       {"p": pid, "s": sid, "r": ref})
     sent = []
-    monkeypatch.setattr(notify, "send_discord", lambda url, msg: sent.append(msg))
+    monkeypatch.setattr(notify, "send_discord", lambda url, msg, **kw: sent.append(msg))
     alerts.dispatch()
     jane = [m for m in sent if "jane-example" in m]
     assert len(jane) == 1 and "commission « Services financiers »" in jane[0]
     ops = [ln for ln in jane[0].splitlines() if ln.startswith(("▲", "▼"))]
     assert ops and all("commission « Services financiers »" in ln for ln in ops)  # com-out (autre secteur) filtrée
+
+
+def test_weekly_digest(pipeline, api_free, monkeypatch):
+    """« Le Récap des Insiders » : double opt-in sans compte, inscription directe connecté, un numéro par semaine,
+    envoi unique par abonné (boîte d'envoi faute de fournisseur), désinscription en un clic, archive publique."""
+    import re
+    import sys
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from fortuna_common.db import fetch_all, transaction
+    from market import digest
+    from sqlalchemy import text
+
+    for k in ("RESEND_API_KEY", "SMTP_HOST"):
+        monkeypatch.delenv(k, raising=False)
+    mod = sys.modules["auth_main"]
+    mod._attempts.clear()
+    c = TestClient(mod.app)
+    # sans compte : e-mail de confirmation, rien n'est envoyé avant le clic
+    assert c.post("/digest/subscribe", json={"email": "Lecteur@Example.org", "lang": "en"}).json() == {
+        "subscribed": False, "pending": True, "lang": "en"}
+    with transaction() as cx:
+        conf = fetch_all(cx, "SELECT recipient, body, status, kind FROM outbox WHERE kind = 'confirm'")
+    assert conf[-1]["recipient"] == "lecteur@example.org" and conf[-1]["status"] == "outbox"
+    token = re.search(r"token=([\w-]+)", conf[-1]["body"]).group(1)
+    r = c.get("/digest/confirm", params={"token": token}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/recap?abonnement=confirme"
+    assert c.get("/digest/confirm", params={"token": "nope"}, follow_redirects=False).headers["location"].endswith("invalide")
+    # connecté : inscription immédiate
+    tok = c.post("/register", json={"email": "recap@example.org", "password": "motdepasse1", "display_name": "Recap"}).json()
+    h = {"Authorization": f"Bearer {tok['token']}"}
+    assert c.post("/digest/subscribe", json={"lang": "fr"}, headers=h).json()["subscribed"] is True
+    assert c.get("/digest", headers=h).json()["subscribed"] is True
+
+    # un achat au marché libre publié la semaine écoulée
+    paris = ZoneInfo("Europe/Paris")
+    now = datetime.now(paris)
+    week = digest.covered_week(now)
+    with transaction() as cx:
+        pid, sid = cx.execute(text("""SELECT t.person_id, t.security_id FROM transactions t WHERE t.security_id IS NOT NULL
+                                      AND t.source = 'us_house' LIMIT 1""")).first()
+        cx.execute(text("""INSERT INTO transactions (person_id, security_id, source, source_ref, tx_date, filed_date, tx_type,
+                                                     asset_description, amount, currency)
+                           VALUES (:p, :s, 'us_house', 'digest-test', :d, :f, 'BUY', 'digest-test', 987654, 'USD')"""),
+                   {"p": pid, "s": sid, "d": week, "f": week + timedelta(days=2)})
+    n = digest.send_weekly(now, force=True)
+    assert n >= 2
+    assert digest.send_weekly(now, force=True) == 0  # une seule fois par abonné et par semaine
+    with transaction() as cx:
+        mails = fetch_all(cx, "SELECT recipient, subject, body, html FROM outbox WHERE kind = 'digest' ORDER BY id")
+    by = {m["recipient"]: m for m in mails}
+    assert set(by) >= {"lecteur@example.org", "recap@example.org"}
+    assert by["lecteur@example.org"]["subject"].startswith("The Insiders Recap")
+    assert by["recap@example.org"]["subject"].startswith("Le Récap des Insiders")
+    assert "987,7 k USD" in by["recap@example.org"]["body"] or "988 k USD" in by["recap@example.org"]["body"]
+    assert "/auth/digest/unsubscribe?token=" in by["recap@example.org"]["html"]
+    latest = api_free.get("/digest/latest").json()
+    assert latest["week"] == str(week) and latest["top"] and latest["card_url"]
+    assert api_free.get(latest["card_url"].removeprefix("/api")).headers["content-type"] == "image/png"
+    # désinscription en un clic (lien de l'e-mail), puis plus rien
+    r = c.get("/digest/unsubscribe", params={"token": token}, follow_redirects=False)
+    assert r.headers["location"] == "/recap?abonnement=desinscrit"
+    assert c.post("/digest/unsubscribe", params={"token": token}).status_code == 204
+    with transaction() as cx:
+        assert cx.execute(text("SELECT unsubscribed_at IS NOT NULL FROM digest_subscribers WHERE email = 'lecteur@example.org'")).scalar()
+    assert c.delete("/digest", headers=h).status_code == 204 and c.get("/digest", headers=h).json()["subscribed"] is False
+
+
+def test_business_white_label_and_outbox(pipeline, monkeypatch):
+    """Business : nom de marque + bot Telegram de l'abonné, cartes PNG jointes ; boîte d'envoi lisible par l'admin."""
+    import sys
+
+    from fortuna_common import notify
+    from fortuna_common.db import transaction
+    from market import alerts
+    from sqlalchemy import text
+
+    mod = sys.modules["auth_main"]
+    mod._attempts.clear()
+    c = TestClient(mod.app)
+    tok = c.post("/register", json={"email": "club@example.org", "password": "motdepasse1", "display_name": "Club"}).json()
+    h = {"Authorization": f"Bearer {tok['token']}"}
+    token = "123456789:" + "B" * 35
+    assert c.put("/branding", json={"brand_name": "Club Bourse"}, headers=h).status_code == 402  # gratuit
+    c.put("/plan", json={"plan": "pro"}, headers=h)
+    assert c.put("/alerts/test-investor", json={"by_email": False, "by_telegram": True}, headers=h).json()["detail"]["code"] == "business_required"
+    c.put("/plan", json={"plan": "business"}, headers=h)
+    assert c.put("/branding", json={"telegram_bot_token": "abc"}, headers=h).status_code == 422
+    assert c.put("/branding", json={"telegram_chat_id": "https://evil"}, headers=h).status_code == 422
+    assert c.post("/branding/test-telegram", headers=h).json()["detail"]["code"] == "telegram_not_configured"
+    b = c.put("/branding", json={"brand_name": "Club Bourse", "telegram_bot_token": token, "telegram_chat_id": "-1001234567890"},
+              headers=h).json()
+    assert b["telegram_token_hint"] == "123456789:…BBBB" and "B" * 35 not in str(b)
+    # jeton laissé vide = conservé ; "-" = supprimé
+    assert c.put("/branding", json={"brand_name": "Club Bourse", "telegram_chat_id": "-1001234567890"},
+                 headers=h).json()["telegram_token_hint"] == "123456789:…BBBB"
+
+    sent = {"discord": [], "telegram": []}
+    monkeypatch.setattr(notify, "send_discord", lambda url, msg, **kw: sent["discord"].append((msg, kw)))
+    monkeypatch.setattr(notify, "send_telegram", lambda tk, chat, msg, image=None: sent["telegram"].append((tk, chat, msg, image)))
+    assert c.post("/branding/test-telegram", headers=h).json() == {"ok": True, "status": "sent"}
+    assert sent["telegram"][0][3][:8] == b"\x89PNG\r\n\x1a\n"
+    hook = "https://discord.com/api/webhooks/123456789012345678/" + "w" * 68
+    assert c.put("/alerts/test-investor", json={"by_email": False, "discord_webhook": hook, "by_telegram": True},
+                 headers=h).status_code == 200
+    assert c.get("/alerts", headers=h).json()["channels"]["telegram"] is True
+    sent = {"discord": [], "telegram": []}
+    with transaction() as cx:
+        cx.execute(text("UPDATE user_alerts SET last_checked_at = now() - interval '1 minute' WHERE discord_webhook = :w"), {"w": hook})
+        pid = cx.execute(text("SELECT id FROM persons WHERE slug='test-investor'")).scalar_one()
+        cx.execute(text("""INSERT INTO transactions (person_id, source, source_ref, tx_date, filed_date, tx_type, asset_description,
+                                                     amount, currency) VALUES (:p, 'sec_form4', 'wl-test', current_date, current_date,
+                                                     'BUY', 'White Label Corp', 120000, 'USD')"""), {"p": pid})
+    alerts.dispatch()
+    msg, kw = next((m, k) for m, k in sent["discord"] if "White Label Corp" in m)
+    assert kw["username"] == "Club Bourse" and kw["image"][:4] == b"\x89PNG"
+    assert msg.startswith("Club Bourse — ") and "/personne/" not in msg  # marque blanche : pas de lien Fortuna
+    tg = next(t for t in sent["telegram"] if "White Label Corp" in t[2])
+    assert tg[0] == token and tg[1] == "-1001234567890" and tg[3][:4] == b"\x89PNG"
+
+    # boîte d'envoi : admin seulement, cartes et HTML servis à part
+    assert c.get("/admin/outbox", headers=h).status_code == 403
+    monkeypatch.setenv("DEMO_ADMIN", "true")
+    mod.seed_demo_admin()
+    mod._attempts.clear()
+    admin = {"Authorization": f"Bearer {c.post('/login', json={'email': 'admin', 'password': 'admin'}).json()['token']}"}
+    box = c.get("/admin/outbox", headers=admin, params={"limit": 200}).json()
+    tg_row = next(o for o in box if o["channel"] == "telegram" and "White Label" in o["body"])
+    assert tg_row["status"] == "sent" and tg_row["has_image"] and tg_row["recipient"] == "Telegram -1001234567890"
+    assert token not in str(box)  # le jeton du bot n'est jamais exposé
+    img = c.get(f"/admin/outbox/{tg_row['id']}/image.png", headers=admin)
+    assert img.status_code == 200 and img.content[:4] == b"\x89PNG"
+    assert c.get(f"/admin/outbox/{tg_row['id']}/image.png", headers=h).status_code == 403
+    digest_row = next((o for o in box if o["kind"] == "digest" and o["has_html"]), None)
+    if digest_row:
+        r = c.get(f"/admin/outbox/{digest_row['id']}/html", headers=admin)
+        assert "sandbox" in r.headers["content-security-policy"] and "<html" in r.text

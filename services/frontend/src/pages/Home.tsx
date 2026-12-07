@@ -7,6 +7,7 @@ import { Amount, Avatar, Both, Card, CategoryTag, CountryTag, Empty, Loading, Pa
 import { COUNTRIES, countryLabel, fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { orgLabel, roleLabel } from "../i18n";
 import { useSession } from "../session";
+import { DigestSignup } from "./Recap";
 
 type CountryF = "ALL" | Country;
 type CategoryF = "ALL" | "politician" | "investor" | "executive";
@@ -308,6 +309,18 @@ export function Home() {
           )}
         </Card>
       </div>
+
+      <section className="card recap-promo">
+        <div>
+          <h2>
+            <Tw k="recap.homeTitle" />
+          </h2>
+          <p className="muted">
+            <Tw k="recap.homeText" block /> <Link to="/recap">{t("recap.seeLast")}</Link>
+          </p>
+        </div>
+        <DigestSignup compact />
+      </section>
     </div>
   );
 }

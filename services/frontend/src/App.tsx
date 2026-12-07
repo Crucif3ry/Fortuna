@@ -6,6 +6,8 @@ import { Home } from "./pages/Home";
 import { CopyPage } from "./pages/Copy";
 import { InsidersPage } from "./pages/Insiders";
 import { PricingPage } from "./pages/Pricing";
+import { OutboxPage } from "./pages/Outbox";
+import { RecapPage } from "./pages/Recap";
 import { PlanToggle } from "./components/pro";
 import { PersonPage } from "./pages/Person";
 import { SearchResults } from "./pages/SearchResults";
@@ -85,7 +87,7 @@ export function App() {
               </NavLink>
             ) : (
               <>
-                <NavLink to="/reglages" className="btn btn-icon" title={t("nav.settings")} aria-label={t("nav.settings")}>
+                <NavLink to="/reglages" className="btn btn-icon hide-sm" title={t("nav.settings")} aria-label={t("nav.settings")}>
                   ⚙
                 </NavLink>
                 <NavLink to="/connexion" className="btn btn-ghost">
@@ -111,10 +113,14 @@ export function App() {
           <Route path="/tarifs" element={<PricingPage />} />
           <Route path="/insiders" element={<InsidersPage />} />
           <Route path="/copier" element={<CopyPage />} />
+          <Route path="/recap" element={<RecapPage />} />
+          <Route path="/boite-envoi" element={<OutboxPage />} />
           <Route path="*" element={<Empty>{t("common.notFound")}</Empty>} />
         </Routes>
       </main>
-      <footer className="footer muted small">{t("footer")}</footer>
+      <footer className="footer muted small">
+        {t("footer")} · <Link to="/recap">{t("recap.footer")}</Link>
+      </footer>
     </div>
   );
 }

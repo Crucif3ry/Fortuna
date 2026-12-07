@@ -133,7 +133,7 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   = vendu), devise de l'utilisateur ; source = portefeuille d'une personne ou panier `GET /copy/baskets` (`BASKETS` :
   top 5 sénateurs / représentants US, dirigeants US / européens qui achètent sur 90 j, convergence ≥ 5) ;
   `/insiders` (Form 4 / BaFin / CNMV / AMF par secteur + consensus = ≥ 2 dirigeants acheteurs sans vente nette),
-  alertes `/auth/alerts` (e-mail SMTP, webhook Discord restreint à discord.com + test, SMS Twilio ; envoi par
+  alertes `/auth/alerts` (e-mail Resend ou SMTP, webhook Discord restreint à discord.com + test, SMS Twilio ; envoi par
   `market/alerts.py` toutes les `ALERTS_EVERY_MINUTES`, plans pro et business) ; Pro : **3 webhooks Discord distincts**
   au plus (409 `webhook_limit`), Business illimité.
 - **Business** (sinon 402 `business_required`, `require_business` dans api et auth) : tout Pro + console développeur
@@ -141,7 +141,9 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   quotas **par compte** `API_MONTHLY_QUOTA`=100 000 / mois et `API_PER_MINUTE`=60 (compteurs en base `api_usage` /
   `api_usage_minute`, `access.count_api_call`, HTTP 429 `quota_exceeded` / `rate_limited` + `Retry-After`, en-têtes
   `X-RateLimit-*`), export massif `GET /export/bulk.csv?kind=persons|positions|transactions[&since=&country=]`
-  (500 000 lignes max, en-tête `X-Rows`). Bots Discord / Telegram en marque blanche : lot suivant.
+  (500 000 lignes max, en-tête `X-Rows`), **marque blanche** (`/auth/branding`, table `user_branding`) : nom affiché sur
+  Discord (`username`) et sur les cartes PNG, bot Telegram de l'abonné (jeton jamais renvoyé, seulement `telegram_token_hint` ;
+  `""` garde le jeton, `"-"` le retire ; `POST /auth/branding/test-telegram`), alertes `by_telegram` (402 sinon).
 - Tarifs (`pages/Pricing.tsx::PRO_PRICE_EUR`, `BUSINESS_PRICE_EUR`) : Pro **10 € / mois sans engagement ou 100 € / an**,
   Business **149 € / mois**, affichés en euros (devise de facturation) avec l'équivalent indicatif dans la devise de l'utilisateur.
 - `BILLING_MODE=simulation` (défaut) : `POST /auth/billing/checkout` et `PUT /auth/plan` appliquent tout de suite un palier
@@ -156,6 +158,27 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   `stripe_customer_id`, `billing_interval`, `plan_until` dans `users`. Appels Stripe en httpx (pas de SDK).
 - Compte de démo `admin` / `admin` (Pro, `is_admin`) créé au démarrage d'auth si `DEMO_ADMIN=true` (défaut du
   compose), remis en Pro à chaque connexion s'il était repassé en gratuit : **`DEMO_ADMIN=false` en production**. La connexion accepte l'e-mail ou l'identifiant (`users.username`).
+
+### Boîte d'envoi, récap hebdomadaire, cartes (migration 014)
+- **Boîte d'envoi** (`fortuna_common/outbox.py::deliver`, table `outbox`) : tout message sortant (alerte, récap,
+  confirmation, test) y est journalisé `sent` / `failed`, ou gardé `outbox` quand aucun fournisseur n'est configuré et
+  que `DEMO_OUTBOX=true` (défaut) ; purge à 30 jours. Page admin `/boite-envoi` (`GET /auth/admin/outbox`, HTML de l'e-mail
+  servi en iframe sandbox avec CSP, carte PNG jointe). Avec une clé, tout part pour de vrai sans changer le code.
+- **E-mail** (`notify.send_email`) : Resend si `RESEND_API_KEY` (expéditeur `EMAIL_FROM`), sinon SMTP (`SMTP_*`), sinon
+  `NotConfigured`. **Telegram** : `sendPhoto` / `sendMessage` avec le bot de l'abonné (jeton exclu des erreurs).
+  **Discord** : multipart `payload_json` + `files[0]` (carte), `username` = marque.
+- **Cartes PNG** (`fortuna_common/cards.py::render_card`, Pillow, 1200 × 630) : polices Inter / Fraunces embarquées
+  (`fortuna_common/fonts/`, OFL ; la police par défaut de Pillow n'a pas les accents), triangles achat / vente dessinés,
+  mise en page dense au-delà de 4 lignes, montants `compact` (arrondi commercial).
+- **Le Récap des Insiders** (`market/digest.py`) : semaine précédente lundi → dimanche par date de **publication**
+  (`COALESCE(filed_date, tx_date)`), top 5 des achats au marché libre (`TX_USD`), chiffres de la semaine, secteur le plus
+  acheté, convergences ≥ 5 ; gabarits FR / EN **sans texte généré** (HTML échappé + texte brut + carte). Un numéro par
+  semaine (`digest_issues`), `last_sent_week` par abonné ; job horaire, envoi dans les 48 h après lundi `DIGEST_HOUR`=7 h
+  (`DIGEST_TZ`=Europe/Paris), `python -m market digest [--force]`. Abonnement gratuit (`/auth/digest/*`) : connecté = un
+  clic, anonyme = double opt-in par e-mail ; désinscription en un clic (GET + POST, `List-Unsubscribe` RFC 8058). Public :
+  `GET /api/digest/latest`, `/api/digest/issues`, `/api/digest/{week}/card.png` ; page `/recap`, carte sur l'accueil et
+  dans les réglages, lien en pied de page.
+- Fragments SQL partagés (`fx`, `TX_USD`, `EST_AMOUNT`…) : `fortuna_common/sqlfrag.py` (api + digest).
 
 ## Sources (gratuites, publiques, officielles)
 
@@ -229,10 +252,11 @@ Migrations appliquées :
 | 011_perf_3y | `person_stats.perf_3y` |
 | 012_committees | `committees`, `person_committees`, alertes `only_committee` |
 | 013_tiers_billing | palier `business`, colonnes Stripe, `billing_events`, `persons.free_pinned`, `api_usage(_minute)` |
+| 014_outbox_digest_whitelabel | `outbox`, `digest_subscribers`, `digest_issues`, `user_branding`, alertes `by_telegram` |
 
-La prochaine migration est la 014.
+La prochaine migration est la 015.
 
-État des tests : 52 tests unitaires (collector + market) et 28 tests d'intégration, tous verts.
+État des tests : 59 tests unitaires (collector + market) et 30 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
 - vrai paiement : Stripe est prêt, il reste à créer les produits / prix et à renseigner les clés (`BILLING_MODE=stripe`) ;
@@ -354,6 +378,10 @@ pytest tests/integration/test_pipeline.py::test_<nom> -x   # nécessite postgres
 - Tests d'intégration auth : la limitation des tentatives est en mémoire, `mod._attempts.clear()` entre deux scénarios.
 - Playwright : l'en-tête contient un champ de recherche, viser le formulaire par `main form input` ; prévoir des
   expressions FR|EN dans les sélecteurs par nom.
+- Récap : le compte de démo n'a aucun numéro tant que `python -m market digest --force` n'a pas tourné ; hors fenêtre
+  du lundi, le job horaire ne fait rien (normal).
+- Boîte d'envoi : un test Telegram avec un faux jeton contacte quand même api.telegram.org (statut `failed`) ; pour la démo,
+  laisser le jeton vide.
 - Un abonné (non admin) ne redescend pas de palier par l'API : pour tester un retour au gratuit, modifier `users.plan` en base.
 - Tests d'intégration : la fixture `api_free` épingle toutes les personnes (`free_pinned`) pour que le Top 10 gratuit ne
   verrouille pas les fiches de la fixture ; le verrouillage est testé à part (`test_free_top10_profiles`).

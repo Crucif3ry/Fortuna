@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, ApiError, type AlertConfig, type Convergence, type Plan } from "../api";
+import { api, ApiError, type AlertChannels, type AlertConfig, type Convergence, type Plan } from "../api";
 import { useSession } from "../session";
 import { Tw } from "./ui";
 
@@ -151,15 +151,15 @@ export function ExportMenu({ slug }: { slug: string }) {
   );
 }
 
-const EMPTY_ALERT: AlertConfig = { by_email: true, discord_webhook: "", sms_number: "", only_buys: false, only_open_market: false, min_convergence: 0, only_committee: false };
+const EMPTY_ALERT: AlertConfig = { by_email: true, discord_webhook: "", sms_number: "", only_buys: false, only_open_market: false, min_convergence: 0, only_committee: false, by_telegram: false };
 
 /** Alerte temps réel par personnalité (Pro) : e-mail, webhook Discord (avec test), SMS. */
 export function AlertButton({ slug, name }: { slug: string; name: string }) {
-  const { isPro, user, t } = useSession();
+  const { isPro, isBusiness, user, t } = useSession();
   const [open, setOpen] = useState(false);
   const [cfg, setCfg] = useState<AlertConfig>(EMPTY_ALERT);
   const [exists, setExists] = useState(false);
-  const [channels, setChannels] = useState({ email: false, sms: false, discord: true });
+  const [channels, setChannels] = useState<AlertChannels>({ email: false, sms: false, discord: true, telegram: false, demo_outbox: true });
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   useEffect(() => {
@@ -179,6 +179,7 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
             only_open_market: a.only_open_market,
             min_convergence: a.min_convergence,
             only_committee: a.only_committee,
+            by_telegram: a.by_telegram,
           });
       })
       .catch(() => undefined);
@@ -227,7 +228,7 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
             >
               <label className="check">
                 <input type="checkbox" checked={cfg.by_email} onChange={(e) => setCfg({ ...cfg, by_email: e.target.checked })} />
-                {t("alerts.email")} {!channels.email && <span className="muted small">({t("alerts.notConfigured")})</span>}
+                {t("alerts.email")} {!channels.email && <span className="muted small">({t(channels.demo_outbox ? "alerts.demoOutbox" : "alerts.notConfigured")})</span>}
               </label>
               <label>
                 {t("alerts.discord")}
@@ -249,8 +250,22 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
                 </div>
               </label>
               <label>
-                {t("alerts.sms")} {!channels.sms && <span className="muted small">({t("alerts.notConfigured")})</span>}
+                {t("alerts.sms")} {!channels.sms && <span className="muted small">({t(channels.demo_outbox ? "alerts.demoOutbox" : "alerts.notConfigured")})</span>}
                 <input type="tel" placeholder="+33612345678" value={cfg.sms_number ?? ""} onChange={(e) => setCfg({ ...cfg, sms_number: e.target.value })} />
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={cfg.by_telegram}
+                  disabled={!isBusiness || !channels.telegram}
+                  onChange={(e) => setCfg({ ...cfg, by_telegram: e.target.checked })}
+                />
+                {t("alerts.telegram")} <ProBadge plan="business" />{" "}
+                {isBusiness && !channels.telegram && (
+                  <Link to="/reglages#marque-blanche" className="small">
+                    {t("alerts.telegramSetup")}
+                  </Link>
+                )}
               </label>
               <label className="check">
                 <input type="checkbox" checked={cfg.only_buys} onChange={(e) => setCfg({ ...cfg, only_buys: e.target.checked })} />

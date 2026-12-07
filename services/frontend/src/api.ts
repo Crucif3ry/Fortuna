@@ -415,6 +415,67 @@ export interface AlertConfig {
   only_open_market: boolean;
   min_convergence: number;
   only_committee: boolean;
+  /** Business : bot Telegram de marque blanche */
+  by_telegram: boolean;
+}
+
+export interface AlertChannels {
+  email: boolean;
+  sms: boolean;
+  discord: boolean;
+  telegram: boolean;
+  /** sans fournisseur, les messages sont gardés dans la boîte d'envoi de démonstration */
+  demo_outbox: boolean;
+}
+
+export interface DigestStatus {
+  subscribed: boolean;
+  pending: boolean;
+  lang?: "fr" | "en";
+}
+
+export interface DigestTop {
+  full_name: string;
+  slug: string;
+  organization: string | null;
+  role: string | null;
+  country: Country;
+  ticker: string | null;
+  market_symbol: string | null;
+  security_name: string | null;
+  usd: number;
+  convergence: number | null;
+}
+
+export interface DigestIssue {
+  week: string;
+  end: string;
+  top: DigestTop[];
+  stats: { n_filings: number; n_buyers: number; buy_usd: number; sell_usd: number };
+  top_sector: { sector: string; usd: number } | null;
+  convergence: { ticker: string | null; name: string; score: number }[];
+  card_url: string | null;
+}
+
+export interface Branding {
+  brand_name: string | null;
+  telegram_chat_id: string | null;
+  telegram_token_hint: string | null;
+  plan: Plan;
+}
+
+export interface OutboxItem {
+  id: number;
+  channel: "email" | "sms" | "discord" | "telegram";
+  kind: "alert" | "digest" | "confirm" | "test";
+  recipient: string;
+  subject: string | null;
+  body: string;
+  has_html: boolean;
+  has_image: boolean;
+  status: "sent" | "outbox" | "failed";
+  detail: string | null;
+  created_at: string;
 }
 
 export interface AlertRow extends AlertConfig {
@@ -561,6 +622,13 @@ async function download(path: string, fallbackName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Contenu protégé (image, HTML) récupéré avec le jeton puis servi par une URL blob (à révoquer après usage). */
+async function blob(path: string): Promise<string> {
+  const res = await fetch(path, { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} });
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  return URL.createObjectURL(await res.blob());
+}
+
 function qs(params: Record<string, string | number | boolean | undefined | null>) {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
@@ -614,7 +682,7 @@ export const api = {
   addFavorite: (slug: string) => request<void>(`/auth/favorites/${encodeURIComponent(slug)}`, { method: "PUT" }),
   removeFavorite: (slug: string) => request<void>(`/auth/favorites/${encodeURIComponent(slug)}`, { method: "DELETE" }),
   setPlan: (plan: Plan) => request<User>("/auth/plan", { method: "PUT", body: JSON.stringify({ plan }) }),
-  alerts: () => request<{ alerts: AlertRow[]; channels: { email: boolean; sms: boolean; discord: boolean } }>("/auth/alerts"),
+  alerts: () => request<{ alerts: AlertRow[]; channels: AlertChannels }>("/auth/alerts"),
   saveAlert: (slug: string, a: AlertConfig) =>
     request<AlertConfig>(`/auth/alerts/${encodeURIComponent(slug)}`, { method: "PUT", body: JSON.stringify(a) }),
   deleteAlert: (slug: string) => request<void>(`/auth/alerts/${encodeURIComponent(slug)}`, { method: "DELETE" }),
@@ -624,6 +692,18 @@ export const api = {
   createApiKey: (name: string) => request<ApiKey>("/auth/api-keys", { method: "POST", body: JSON.stringify({ name }) }),
   revokeApiKey: (id: number) => request<void>(`/auth/api-keys/${id}`, { method: "DELETE" }),
   apiUsage: () => request<ApiUsage>("/auth/api-usage"),
+  digestStatus: () => request<DigestStatus>("/auth/digest"),
+  digestSubscribe: (lang: "fr" | "en", email?: string) =>
+    request<DigestStatus>("/auth/digest/subscribe", { method: "POST", body: JSON.stringify({ lang, email: email || null }) }),
+  digestLeave: () => request<void>("/auth/digest", { method: "DELETE" }),
+  digestLatest: () => request<DigestIssue>("/api/digest/latest"),
+  branding: () => request<Branding>("/auth/branding"),
+  saveBranding: (b: { brand_name: string | null; telegram_bot_token?: string; telegram_chat_id: string | null }) =>
+    request<Branding>("/auth/branding", { method: "PUT", body: JSON.stringify(b) }),
+  testTelegram: () => request<{ ok: boolean; status: "sent" | "outbox" }>("/auth/branding/test-telegram", { method: "POST" }),
+  outbox: (channel?: string) => request<OutboxItem[]>(`/auth/admin/outbox${qs({ channel, limit: 100 })}`),
+  /** contenu protégé (jeton requis) : récupéré puis affiché via une URL blob */
+  outboxBlob: (id: number, part: "html" | "image.png") => blob(`/auth/admin/outbox/${id}/${part}`),
   billing: () => request<BillingInfo>("/auth/billing"),
   /** Abonnement : URL Stripe Checkout, ou palier appliqué tout de suite en simulation (`url` nul) */
   checkout: (plan: "pro" | "business", interval: BillingInterval) =>

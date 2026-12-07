@@ -78,8 +78,17 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}  # retour après paiement Stripe
       API_MONTHLY_QUOTA: ${API_MONTHLY_QUOTA:-100000}
       API_PER_MINUTE: ${API_PER_MINUTE:-60}
+      DEMO_OUTBOX: ${DEMO_OUTBOX:-true}                # sans fournisseur : messages gardés dans la boîte d'envoi
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
       SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-alerts@fortuna.local}
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM: ${TWILIO_FROM:-}
     depends_on: *after-migrate
 
   gateway:
@@ -153,6 +162,9 @@ services:
       COMMITTEES_EVERY_HOURS: ${COMMITTEES_EVERY_HOURS:-168}
       ALERTS_EVERY_MINUTES: ${ALERTS_EVERY_MINUTES:-5}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      DEMO_OUTBOX: ${DEMO_OUTBOX:-true}                # sans fournisseur : messages gardés dans la boîte d'envoi
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
@@ -161,6 +173,8 @@ services:
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
       TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
       TWILIO_FROM: ${TWILIO_FROM:-}
+      DIGEST_HOUR: ${DIGEST_HOUR:-7}
+      DIGEST_TZ: ${DIGEST_TZ:-Europe/Paris}
     command: ["python", "-m", "market", "schedule"]
     depends_on: *after-migrate
 
