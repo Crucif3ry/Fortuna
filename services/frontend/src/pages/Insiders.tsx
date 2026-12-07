@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type Insiders } from "../api";
+import { api, type ConvergenceRow, type Insiders } from "../api";
 import { FlowBars } from "../components/charts";
-import { ProBadge, ProTeaser } from "../components/pro";
+import { ConvergenceChip, ProBadge, ProTeaser } from "../components/pro";
 import { Card, Empty, Loading, PersonCell, Segmented, Tw } from "../components/ui";
 import { COUNTRIES, countryLabel, fmtDate } from "../format";
 import { orgLabel, sectorLabel } from "../i18n";
@@ -16,6 +16,7 @@ export function InsidersPage() {
   const [country, setCountry] = useState<string>("ALL");
   const [scope, setScope] = useState<"real" | "all">("real");
   const [data, setData] = useState<Insiders | null>(null);
+  const [conv, setConv] = useState<ConvergenceRow[] | null>(null);
 
   useEffect(() => {
     if (!isPro) return;
@@ -25,6 +26,15 @@ export function InsidersPage() {
       .then(setData)
       .catch(() => setData({ days: Number(days), min_insiders: 2, sectors: [], consensus: [], recent: [] }));
   }, [days, country, scope, isPro, plan]);
+
+  useEffect(() => {
+    if (!isPro) return;
+    setConv(null);
+    api
+      .convergence({ country: country === "ALL" ? undefined : country, limit: 15 })
+      .then((r) => setConv(r.items))
+      .catch(() => setConv([]));
+  }, [country, isPro, plan]);
 
   if (!isPro)
     return (
@@ -69,6 +79,62 @@ export function InsidersPage() {
           </select>
         </div>
       </header>
+
+      <Card title={t("conv.title")} subtitle={t("conv.subtitle")}>
+        {!conv ? (
+          <Loading />
+        ) : conv.length === 0 ? (
+          <Empty>{t("conv.none")}</Empty>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>{t("col.stock")}</th>
+                  <th>{t("conv.label")}</th>
+                  <th className="hide-sm">{t("conv.signals")}</th>
+                  <th className="hide-sm">{t("insiders.buyers")}</th>
+                  <th className="num">{t("col.last")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {conv.map((c) => (
+                  <tr key={c.market_symbol ?? c.name}>
+                    <td>
+                      <div className="cell-person">
+                        {c.market_symbol ? (
+                          <Link to={`/action/${encodeURIComponent(c.market_symbol)}`} className="ticker">
+                            {c.ticker}
+                          </Link>
+                        ) : null}
+                        <span className="muted small ellipsis">{c.name}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <ConvergenceChip c={c} compact />
+                    </td>
+                    <td className="hide-sm small">
+                      {[
+                        c.n_politicians ? t("conv.politicians", { n: c.n_politicians }) : null,
+                        c.n_insiders ? t("conv.insiders", { n: c.n_insiders }) : null,
+                        c.n_other_insiders ? t("conv.otherInsiders", { n: c.n_other_insiders }) : null,
+                        c.n_funds ? t("conv.funds", { n: c.n_funds }) : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </td>
+                    <td className="hide-sm muted small" title={c.buyers.join(", ")}>
+                      {c.buyers.slice(0, 3).join(", ")}
+                      {c.buyers.length > 3 ? "…" : ""}
+                    </td>
+                    <td className="num nowrap">{fmtDate(lang, c.last_buy)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
 
       {!data ? (
         <Loading />

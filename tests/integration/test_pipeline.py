@@ -721,3 +721,30 @@ def test_real_buys_filter(api):
     assert feed and all(t["tx_type"] == "BUY" and t["open_market"] for t in feed)
     ins = api.get("/insiders", params={"days": 365}).json()
     assert ins["real"] is True and not any(t.get("tx_type") == "SELL" for t in ins["recent"])
+
+
+def test_convergence_scores(api, api_free):
+    """Élu + PDG de l'entreprise achètent NVDA au marché dans le même mois -> score élevé, visible en Pro seulement."""
+    from fortuna_common.db import transaction
+    from market import convergence
+    from sqlalchemy import text
+
+    with transaction() as c:
+        nvda = c.execute(text("SELECT id FROM securities WHERE market_symbol='NVDA'")).scalar_one()
+        ids = {}
+        for slug, cat in (("conv-elue", "politician"), ("conv-pdg", "executive")):
+            ids[slug] = c.execute(text("""INSERT INTO persons (slug, full_name, category, country, role)
+                                          VALUES (:s, :s, :c, 'US', 'CEO') RETURNING id"""), {"s": slug, "c": cat}).scalar_one()
+        for slug, src, code in (("conv-elue", "us_senate", None), ("conv-pdg", "sec_form4", "P")):
+            c.execute(text("""INSERT INTO transactions (person_id, security_id, source, source_ref, tx_date, tx_type,
+                                  asset_description, amount, currency, raw)
+                              VALUES (:p, :s, :src, :r, current_date - 4, 'BUY', 'NVIDIA', 50000, 'USD',
+                                      CAST(:raw AS jsonb))"""),
+                      {"p": ids[slug], "s": nvda, "src": src, "r": f"conv-{slug}", "raw": f'{{"code": "{code}"}}'})
+    assert convergence.refresh_scores() >= 1
+    items = {i["market_symbol"]: i for i in api.get("/convergence").json()["items"]}
+    nv = items["NVDA"]
+    assert nv["score"] >= 2 + 3 + 2 and nv["n_politicians"] >= 1 and nv["n_insiders"] >= 1 and nv["level"] == "high"
+    assert api.get("/securities/NVDA").json()["convergence"]["score"] == nv["score"]
+    assert api_free.get("/securities/NVDA").json()["convergence"] == {"locked": True}
+    assert api_free.get("/convergence").status_code == 402

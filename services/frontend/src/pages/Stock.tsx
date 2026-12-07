@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, ApiError, type SecurityDetail } from "../api";
 import { PriceLine } from "../components/charts";
-import { Amount, Card, CountryTag, Empty, Kpi, Loading, PersonCell, TxBadge } from "../components/ui";
+import { Amount, Both, Card, CountryTag, Empty, Kpi, Loading, PersonCell, TxBadge } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { roleLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
-import { LockedRows } from "../components/pro";
+import { ConvergenceChip, LockedRows } from "../components/pro";
 
 export function StockPage() {
   const { symbol = "" } = useParams();
@@ -39,10 +39,15 @@ export function StockPage() {
           <h1>{s.name}</h1>
           <div className="profile-meta">
             <span className="ticker">{s.market_symbol}</span>
-            {s.sector && <span>{sectorLabel(lang, s.sector)}</span>}
+            {s.sector && (
+              <span>
+                <Both render={(l) => sectorLabel(l, s.sector)} />
+              </span>
+            )}
             {s.industry && <span className="muted">· {s.industry}</span>}
             {s.isin && <span className="muted">· ISIN {s.isin}</span>}
             {s.cusip && <span className="muted">· CUSIP {s.cusip}</span>}
+            <ConvergenceChip c={s.convergence} />
           </div>
         </div>
       </header>

@@ -225,6 +225,11 @@ img { max-width: 100%; }
 .tx-badge.buy { color: var(--pos); background: color-mix(in srgb, var(--buy) 12%, transparent); }
 .tx-badge.sell { color: var(--neg); background: color-mix(in srgb, var(--sell) 12%, transparent); }
 .tx-badge.other { color: var(--text-2); background: var(--surface-2); }
+.conv-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 0.8rem; font-weight: 600; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-1); background: var(--surface-2); white-space: nowrap; text-decoration: none; }
+.conv-chip.high { border-color: var(--pos); color: var(--pos); background: color-mix(in srgb, var(--buy) 12%, transparent); }
+.conv-chip.medium { border-color: var(--gold-1); }
+.conv-chip.locked { color: var(--text-2); }
+.conv-chip .tw { justify-items: start; }
 .tx-flag { display: inline-block; margin-left: 6px; font-size: 0.72rem; font-weight: 600; color: var(--text-2); border: 1px solid var(--border); padding: 1px 6px; border-radius: 999px; white-space: nowrap; vertical-align: middle; }
 .ticker { font-weight: 700; letter-spacing: 0.02em; }
 .ticker-chip { font-size: 0.7rem; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); color: var(--text-2); text-transform: uppercase; letter-spacing: 0.06em; }

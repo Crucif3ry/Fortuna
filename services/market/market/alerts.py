@@ -21,7 +21,8 @@ def format_message(person: str, slug: str, txs: list[dict]) -> str:
         sign = "▲ Achat" if t["tx_type"] == "BUY" else "▼ Vente"
         amount = t["amount"] or t["amount_max"]
         amt = f" — {amount:,.0f} {t['currency']}".replace(",", " ") if amount else ""
-        lines.append(f"{sign} {what} le {t['tx_date']:%d/%m/%Y}{amt}")
+        conv = f" — convergence {t['convergence']:.0f}" if t.get("convergence") else ""
+        lines.append(f"{sign} {what} le {t['tx_date']:%d/%m/%Y}{amt}{conv}")
     if len(txs) > 10:
         lines.append(f"… et {len(txs) - 10} autre(s)")
     lines.append(f"{APP_URL}/personne/{slug}")
@@ -45,7 +46,7 @@ def _deliver(alert_id: int, channel: str, fn, n: int) -> None:
 def dispatch() -> int:
     with transaction() as c:
         alerts = fetch_all(c, """
-            SELECT a.id, a.person_id, a.by_email, a.discord_webhook, a.sms_number, a.only_buys, a.only_open_market, a.last_checked_at,
+            SELECT a.id, a.person_id, a.by_email, a.discord_webhook, a.sms_number, a.only_buys, a.only_open_market, a.min_convergence, a.last_checked_at,
                    u.email, p.full_name, p.slug, now() AS checked
             FROM user_alerts a JOIN users u ON u.id = a.user_id JOIN persons p ON p.id = a.person_id
             WHERE u.plan = 'pro'""")
@@ -54,12 +55,15 @@ def dispatch() -> int:
         with transaction() as c:
             txs = fetch_all(c, f"""
                 SELECT t.tx_date, t.tx_type, t.amount::float, t.amount_max::float, t.currency, t.asset_description,
-                       s.ticker
+                       s.ticker, cs.score::float AS convergence
                 FROM transactions t LEFT JOIN securities s ON s.id = t.security_id
+                LEFT JOIN convergence_scores cs ON cs.security_id = t.security_id
                 WHERE t.person_id = :p AND t.created_at > :since AND t.created_at <= :now
                   AND t.tx_type {"= 'BUY'" if a["only_buys"] else "IN ('BUY', 'SELL')"}
                   {"AND t.open_market" if a["only_open_market"] else ""}
-                ORDER BY t.tx_date DESC""", p=a["person_id"], since=a["last_checked_at"], now=a["checked"])
+                  AND (:minc = 0 OR COALESCE(cs.score, 0) >= :minc)
+                ORDER BY t.tx_date DESC""", p=a["person_id"], since=a["last_checked_at"], now=a["checked"],
+                minc=a["min_convergence"])
             c.execute(text("UPDATE user_alerts SET last_checked_at = :now WHERE id = :id"), {"now": a["checked"], "id": a["id"]})
         if not txs:
             continue

@@ -205,8 +205,33 @@ export interface FeedItem {
   category: Category;
 }
 
+export interface Convergence {
+  score: number;
+  n_politicians: number;
+  n_insiders: number;
+  n_other_insiders: number;
+  n_funds: number;
+  buy_usd: number;
+  first_buy: string | null;
+  last_buy: string | null;
+  buyers: string[];
+  window_start: string;
+  window_end: string;
+  level: "high" | "medium" | "low" | null;
+}
+
+export interface ConvergenceRow extends Convergence {
+  ticker: string | null;
+  market_symbol: string | null;
+  name: string;
+  sector: string;
+  country: string | null;
+}
+
 export interface SecurityDetail {
   id: number;
+  /** score de convergence ; plan gratuit : { locked: true } (score non envoyé) */
+  convergence: Convergence | { locked: true } | null;
   ticker: string | null;
   market_symbol: string;
   name: string;
@@ -336,6 +361,7 @@ export interface AlertConfig {
   sms_number: string | null;
   only_buys: boolean;
   only_open_market: boolean;
+  min_convergence: number;
 }
 
 export interface AlertRow extends AlertConfig {
@@ -456,6 +482,8 @@ export const api = {
     request<Performance>(`/api/persons/${encodeURIComponent(slug)}/performance${qs({ period, benchmark })}`),
   insiders: (p: { days?: number; country?: string; real?: boolean }) =>
     request<Insiders>(`/api/insiders${qs({ ...p, real: p.real === undefined ? undefined : String(p.real) })}`),
+  convergence: (p: { min_score?: number; country?: string; limit?: number }) =>
+    request<{ items: ConvergenceRow[]; min_score: number }>(`/api/convergence${qs(p)}`),
   exportCsv: (slug: string, kind: "positions" | "transactions") =>
     download(`/api/persons/${encodeURIComponent(slug)}/export.csv${qs({ kind })}`, `fortuna-${slug}-${kind}.csv`),
 

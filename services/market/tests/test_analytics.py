@@ -222,3 +222,28 @@ def test_rate_limited_client_spaces_requests_across_threads():
         t.join()
     stamps.sort()
     assert all(b - a >= 0.09 for a, b in zip(stamps, stamps[1:]))  # 10 req/s respectées
+
+
+def test_convergence_score_families_bonus_and_net_sale():
+    from market.convergence import Signal, family_of, level, score_signals
+
+    d = date(2026, 11, 20)
+    sig = [
+        Signal(1, 10, "politician", "BUY", d, 15_000, "Élue"),
+        Signal(1, 11, "insider", "BUY", d, 500_000, "PDG"),
+        Signal(1, 11, "insider", "BUY", d, 100_000, "PDG"),      # même personne : compte une fois
+        Signal(1, 12, "fund", "BUY", d, 1_000_000, "Fonds"),
+        Signal(2, 13, "insider", "BUY", d, 10_000, "DG"),
+        Signal(2, 14, "insider", "SELL", d, 50_000, "CFO"),      # vente nette : score annulé
+        Signal(3, 15, "other_insider", "BUY", d, 1_000, "Holding"),
+    ]
+    s = score_signals(sig)
+    assert s[1].score == 2 + 3 + 1 + 2 and s[1].counts["insider"] == 1 and s[1].buyers == ["Élue", "PDG", "Fonds"]
+    assert s[2].score == 0 and s[2].cancelled
+    assert s[3].score == 1  # une seule famille : pas de bonus
+    assert level(7) == "high" and level(6) == "medium" and level(5) == "medium" and level(3) == "low" and level(1) is None
+    assert score_signals(sig, {"politician": 5, "insider": 0, "other_insider": 0, "fund": 0, "bonus": 0})[1].score == 5
+    assert family_of("politician", "us_house", None, False) == "politician"
+    assert family_of("executive", "de_bafin", "Personne étroitement liée", False) == "other_insider"
+    assert family_of("executive", "sec_form4", "CEO", False) == "insider"
+    assert family_of("investor", "sec_13f", None, False) is None

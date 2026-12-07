@@ -52,6 +52,53 @@ SIC = {"AAPL": 3571, "GOOGL": 7370, "GOOG": 7370, "NVDA": 3674, "MSFT": 7372, "A
        "XOM": 2911, "JNJ": 2834, "KO": 2080, "V": 7389, "WMT": 5331, "CVX": 2911, "TSLA": 3711}
 
 
+# Scénario récent (dates relatives à aujourd'hui) : convergence élus + dirigeant, achat réel vs rémunération,
+# plan 10b5-1, dirigeants européens (PEA). Personnes FICTIVES, marquées is_demo.
+RECENT = [
+    # (nom, catégorie, pays, source, rôle, organisation, [(jours, type, ticker, pays du titre, isin, montant, prix, extra)])
+    ("Sénatrice Démo", "politician", "US", "us_senate", "Sénatrice", "Sénat des États-Unis",
+     [(10, "BUY", "NVDA", "US", None, 32500, None, {}), (18, "BUY", "MSFT", "US", None, 8000, None, {})]),
+    ("Représentant Démo", "politician", "US", "us_house", "Représentant", "Chambre des représentants des États-Unis",
+     [(6, "BUY", "NVDA", "US", None, 75000, None, {})]),
+    ("PDG Démo Nvidia", "executive", "US", "sec_form4", "CEO (fictif)", "NVIDIA",
+     [(12, "BUY", "NVDA", "US", None, None, 120, {"code": "P", "shares": 4000}),
+      (20, "GRANT", "NVDA", "US", None, None, None, {"code": "A", "shares": 20000}),
+      (25, "SELL", "NVDA", "US", None, None, 118, {"code": "S", "shares": 1500, "planned": True})]),
+    ("Directrice Démo SAP", "executive", "DE", "de_bafin", "Directoire", "SAP SE",
+     [(8, "BUY", "SAP", "DE", "DE0007164600", None, 182, {"kind": "Kauf", "shares": 2500})]),
+    ("Dirigeant Démo LVMH", "executive", "FR", "fr_amf", "Président-directeur général (fictif)", "LVMH",
+     [(5, "BUY", "MC", "FR", "FR0000121014", None, 640, {"nature": "Acquisition", "shares": 1500})]),
+]
+
+
+def seed_recent() -> None:
+    from datetime import date, timedelta
+    from decimal import Decimal
+
+    from fortuna_common.db import transaction
+    from fortuna_common.store import PersonIn, SecurityIn, TransactionIn, insert_transaction, upsert_person
+    from fortuna_common.text import normalize_name
+    from sqlalchemy import text
+
+    today = date.today()
+    with transaction() as c:
+        for name, cat, country, src, role, org, txs in RECENT:
+            pid = upsert_person(c, PersonIn(source=src, external_id=f"demo:{normalize_name(name)}", full_name=name,
+                                            category=cat, country=country, role=role, organization=org))
+            c.execute(text("UPDATE persons SET is_demo = TRUE WHERE id = :p"), {"p": pid})
+            for i, (days, ttype, ticker, scountry, isin, amount, price, extra) in enumerate(txs):
+                shares = extra.get("shares")
+                raw = {k: v for k, v in extra.items() if k not in ("shares", "planned")}
+                insert_transaction(c, pid, src, TransactionIn(
+                    source_ref=f"demo-recent:{normalize_name(name)}:{i}", tx_date=today - timedelta(days=days),
+                    filed_date=today - timedelta(days=max(days - 3, 0)), tx_type=ttype,
+                    asset_description=f"{ticker} (démo)", currency="USD" if scountry == "US" else "EUR",
+                    security=SecurityIn(name=ticker, ticker=ticker, isin=isin, country=scountry,
+                                        currency="USD" if scountry == "US" else "EUR"),
+                    amount=Decimal(amount) if amount else None, price=Decimal(price) if price else None,
+                    shares=Decimal(shares) if shares else None, is_planned=bool(extra.get("planned")), raw=raw))
+
+
 def seed() -> None:
     import os
     import tempfile
@@ -70,6 +117,8 @@ def seed() -> None:
 
     for _, _, t, p, *_ in BOOK:
         tp.PRICES.setdefault(t, p)
+    tp.PRICES.update({"SAP.DE": 180, "MC.PA": 650})
+    tp.CURRENCY.update({"SAP.DE": "EUR", "MC.PA": "EUR"})
     figi = {c: t for _, c, t, *_ in BOOK}
     q1 = tp.info_table([(n, c, p * s1, s1) for n, c, _, p, s1, _ in BOOK])
     q2 = tp.info_table([(n, c, round(p * 1.12) * s2, s2) for n, c, _, p, _, s2 in BOOK if s2])
@@ -99,9 +148,14 @@ def seed() -> None:
         c.execute(text("UPDATE persons SET is_demo = TRUE WHERE id IN (SELECT person_id FROM person_identifiers "
                        "WHERE external_id IN ('investisseur-demo', 'dirigeant-demo', 'jane example|CA', "
                        "'john sample', 'claire exemple'))"))
+    seed_recent()
+    jobs.refresh_fx(http)
     jobs.enrich(http)
     jobs.refresh_prices(http)
     jobs.compute_all()
+    from market import convergence
+
+    convergence.refresh_scores()
     print("Données de démo insérées.")
 
 

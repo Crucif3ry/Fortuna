@@ -180,6 +180,9 @@ flowchart LR
   historique. Triable : `GET /api/persons?sort=perf_1m|perf_1y|perf_5y`.
 - **Achat réel** : colonne calculée `transactions.open_market` (marché libre, hors attributions, exercices,
   souscriptions et plans 10b5-1 `is_planned`) ; filtre `real` des listes d'opérations, de la vue Insiders et des alertes.
+- **Score de convergence** (`market/convergence.py`) : par titre, achats au marché libre de familles différentes (élus,
+  dirigeants de l'émetteur, autres initiés, fonds 13F) sur 30 jours ; une vente nette l'annule. Table `convergence_scores`,
+  `GET /api/convergence` (Pro), pastille floutée en gratuit.
 - **Curation** (`jobs.curate_country`) : Espagne (IBEX 35, 20 profils) et Allemagne (DAX 40, 10 profils) ne gardent que
   les dirigeants les plus marquants (volume, poste, émetteur de l'indice, achats, portrait).
 - **Montant estimé** : une opération sans montant ni prix (exercice, don, attribution…) est valorisée à

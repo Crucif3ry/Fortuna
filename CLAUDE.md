@@ -80,6 +80,13 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   `real` sur `/persons/{slug}/transactions` et `/transactions/recent` (`REAL_BUY` = achat au marché), `/insiders`
   (`real=true` par défaut), alertes `only_open_market`. UI : onglet « Achats réels », mentions `<TxFlags>` (« Plan 10b5-1 »,
   « Rémunération »). Les Form 4 antérieurs à avril 2023 n'ont pas la case : considérés non programmés.
+- **Score de convergence** (`market/convergence.py`, table `convergence_scores`, 010) : achats au marché libre sur 30 jours
+  (`CONVERGENCE_WINDOW_DAYS`) par titre ; élu +2, dirigeant de l'émetteur (Form 4 / BaFin / CNMV / AMF) +3, autre initié
+  (proche, holding) +1, fonds 13F (ligne nouvelle ou renforcée, date de dépôt) +1, bonus +2 si ≥ 2 familles ; vente nette
+  au marché dans la fenêtre = score 0 (`cancelled`). Pondérations `CONVERGENCE_WEIGHTS` (JSON). Niveaux : forte ≥ 7
+  (élu + dirigeant), moyenne ≥ 5, faible ≥ 3. Recalculé par le pipeline (après le recalcul ciblé et le calcul complet).
+  API : `GET /convergence` (Pro), `convergence` dans `/securities/{symbol}` (gratuit : `{"locked": true}`, score jamais
+  envoyé) ; alertes `min_convergence`. UI : `<ConvergenceChip>`, carte en tête de la vue Insiders.
 - **Montant estimé** : opération sans montant ni prix (Form 4 exercice/don/attribution, ventes sans prix) →
   quantité × cours de clôture du jour (`amount_est` + `est_currency` dans les listes d'opérations, affiché « ≈ » par
   `<Amount>`) ; le même repli est dans `TX_USD` (volumes, mensuel, secteurs, Insiders).
@@ -176,10 +183,11 @@ Migrations appliquées :
 | 007_period_perf | perf 1m/1a/5a, `price_backfill_at` |
 | 008_user_avatars | photos des utilisateurs, `data_sm` |
 | 009_open_market | `is_planned`, `open_market` (calculée), alertes `only_open_market` |
+| 010_convergence | `convergence_scores`, alertes `min_convergence` |
 
-La prochaine migration est la 010.
+La prochaine migration est la 011.
 
-État des tests : 44 tests unitaires (collector + market) et 22 tests d'intégration, tous verts.
+État des tests : 45 tests unitaires (collector + market) et 23 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
 - vrai paiement : webhook du prestataire → `users.plan`, puis `BILLING_MODE` ≠ simulation ;
@@ -227,7 +235,7 @@ python -m venv .venv && . .venv/bin/activate
 pip install -e services/common -e "services/collector[test]" -e "services/market[test]" -e "services/api[test]" -e "services/auth[test]"
 pytest services/collector services/market        # tests unitaires (parseurs, calcul) — sans DB
 docker compose up -d postgres && pytest tests/integration   # bout en bout sur la base fortuna_test
-python scripts/seed_demo.py [--purge]             # données FICTIVES pour travailler l'UI hors réseau
+python scripts/seed_demo.py [--purge]             # données FICTIVES pour travailler l'UI hors réseau (+ scénario récent RECENT)
 cd services/frontend && npm install && npm run dev   # Vite :5173, proxy /api /auth -> :8080
 npm run typecheck                                 # pas de linter configuré (ni ruff ni eslint)
 npm run build                                     # tsc -b && vite build

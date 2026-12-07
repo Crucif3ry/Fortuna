@@ -20,7 +20,7 @@ from fortuna_common.http import RateLimitedClient
 from fortuna_common.logs import setup_logging
 from fortuna_common.migrate import wait_for_db
 
-from . import alerts, jobs, photos
+from . import alerts, convergence, jobs, photos
 
 log = logging.getLogger("market")
 _running = threading.Lock()
@@ -55,6 +55,7 @@ def pipeline() -> None:
         changed = jobs.persons_changed_since_last_compute()
         if changed:
             _compute(changed)
+            _step(convergence.refresh_scores)  # nouvelles opérations : scores à jour avant les alertes
         _step(jobs.refresh_fx, http)
         first = float(os.environ.get("ENRICH_FIRST_MINUTES", "5"))
         _step(jobs.enrich, http, budget_minutes=first)
@@ -66,6 +67,7 @@ def pipeline() -> None:
         _step(jobs.refresh_prices, http)
         # calcul dès que les cours récents sont là : valorisations visibles sans attendre le rattrapage 5 ans
         _compute()
+        _step(convergence.refresh_scores)
         _step(jobs.curate_all)
         try:
             if jobs.backfill_prices(http):

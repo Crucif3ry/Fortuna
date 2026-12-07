@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, ApiError, type AlertConfig, type Plan } from "../api";
+import { api, ApiError, type AlertConfig, type Convergence, type Plan } from "../api";
 import { useSession } from "../session";
 import { Tw } from "./ui";
 
@@ -149,7 +149,7 @@ export function ExportMenu({ slug }: { slug: string }) {
   );
 }
 
-const EMPTY_ALERT: AlertConfig = { by_email: true, discord_webhook: "", sms_number: "", only_buys: false, only_open_market: false };
+const EMPTY_ALERT: AlertConfig = { by_email: true, discord_webhook: "", sms_number: "", only_buys: false, only_open_market: false, min_convergence: 0 };
 
 /** Alerte temps réel par personnalité (Pro) : e-mail, webhook Discord (avec test), SMS. */
 export function AlertButton({ slug, name }: { slug: string; name: string }) {
@@ -175,6 +175,7 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
             sms_number: a.sms_number ?? "",
             only_buys: a.only_buys,
             only_open_market: a.only_open_market,
+            min_convergence: a.min_convergence,
           });
       })
       .catch(() => undefined);
@@ -260,6 +261,18 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
                 />
                 {t("alerts.onlyOpenMarket")}
               </label>
+              <label>
+                {t("alerts.minConvergence")}
+                <select
+                  value={cfg.min_convergence}
+                  onChange={(e) => setCfg({ ...cfg, min_convergence: Number(e.target.value) })}
+                >
+                  <option value={0}>{t("alerts.convAny")}</option>
+                  <option value={3}>{t("conv.atLeast", { n: 3 })}</option>
+                  <option value={5}>{t("conv.atLeast", { n: 5 })}</option>
+                  <option value={7}>{t("conv.atLeast", { n: 7 })}</option>
+                </select>
+              </label>
               {msg && (
                 <p className={msg.kind === "ok" ? "form-ok" : "form-error"} role="status">
                   {msg.text}
@@ -290,5 +303,33 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
         </div>
       )}
     </>
+  );
+}
+
+/** Pastille du score de convergence ; plan gratuit : score flouté, lien vers les tarifs. */
+export function ConvergenceChip({ c, compact = false }: { c: Convergence | { locked: true } | null | undefined; compact?: boolean }) {
+  const { t } = useSession();
+  if (!c) return null;
+  if ("locked" in c)
+    return (
+      <Link to="/tarifs" className="conv-chip locked" title={t("conv.lockedHelp")}>
+        🔒 <Tw k="conv.label" /> <span className="blur-text">9</span>
+      </Link>
+    );
+  const parts = [
+    c.n_politicians ? t("conv.politicians", { n: c.n_politicians }) : null,
+    c.n_insiders ? t("conv.insiders", { n: c.n_insiders }) : null,
+    c.n_other_insiders ? t("conv.otherInsiders", { n: c.n_other_insiders }) : null,
+    c.n_funds ? t("conv.funds", { n: c.n_funds }) : null,
+  ].filter(Boolean);
+  return (
+    <span className={`conv-chip ${c.level ?? "none"}`} title={`${parts.join(" · ")} — ${t("conv.help")}`}>
+      {!compact && <Tw k="conv.label" />} <b>{Math.round(c.score)}</b>
+      {c.level && (
+        <span className="conv-level">
+          · <Tw k={`conv.level.${c.level}`} />
+        </span>
+      )}
+    </span>
   );
 }

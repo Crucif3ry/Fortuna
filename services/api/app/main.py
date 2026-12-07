@@ -419,6 +419,9 @@ def security(symbol: str, conn: Connection = Depends(db), v: Viewer = Depends(vi
     s["locked"] = 0 if v.pro else fetch_one(
         conn, "SELECT count(*)::int n FROM transactions WHERE security_id=:id AND tx_date < :cut",
         id=s["id"], cut=history_cutoff(v))["n"]
+    conv = fetch_one(conn, f"SELECT {CONV_COLS} FROM convergence_scores c WHERE c.security_id = :id", id=s["id"])
+    # gratuit : le score n'est pas envoyé (seulement son existence), l'UI affiche une pastille floutée
+    s["convergence"] = (conv if v.pro else {"locked": True}) if conv and conv["score"] > 0 else None
     s["prices"] = fetch_all(conn, """SELECT date, close::float FROM prices WHERE security_id=:id
                                      AND date > now() - interval '2 years' ORDER BY date""", id=s["id"])
     return s
@@ -591,6 +594,22 @@ def performance(slug: str, period: Literal["1y", "3y", "5y"] = "1y", benchmark: 
 
 
 INSIDER_SOURCES = ("sec_form4", "de_bafin", "es_cnmv", "fr_amf")
+CONV_COLS = """c.score::float AS score, c.n_politicians, c.n_insiders, c.n_other_insiders, c.n_funds,
+    c.buy_usd::float AS buy_usd, c.first_buy, c.last_buy, c.buyers, c.window_start, c.window_end,
+    CASE WHEN c.score >= 7 THEN 'high' WHEN c.score >= 5 THEN 'medium' WHEN c.score >= 3 THEN 'low' END AS level"""
+
+
+@app.get("/convergence")
+def convergence(min_score: float = Query(3, ge=0, le=100), country: Country | None = None,
+                limit: int = Query(30, ge=1, le=100), conn: Connection = Depends(db), v: Viewer = Depends(require_pro)):
+    """Titres achetés par plusieurs familles d'acteurs (élus, dirigeants, fonds) sur 30 jours, du plus fort score au
+    plus faible (market/convergence.py)."""
+    rows = fetch_all(conn, f"""
+        SELECT s.ticker, s.market_symbol, s.name, COALESCE(s.sector, 'Non classé') AS sector, s.country, {CONV_COLS}
+        FROM convergence_scores c JOIN securities s ON s.id = c.security_id
+        WHERE c.score >= :m AND NOT c.cancelled AND (CAST(:country AS text) IS NULL OR s.country = :country)
+        ORDER BY c.score DESC, c.buy_usd DESC LIMIT :l""", m=min_score, country=country, l=limit)
+    return {"items": rows, "min_score": min_score}
 
 
 @app.get("/insiders")
