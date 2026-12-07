@@ -130,3 +130,36 @@ def test_edgar_cik_search():
       <entry><content type="text/xml"><company-info><cik>0001006438</cik><name>APPALOOSA MANAGEMENT LP</name></company-info></content></entry>
       </feed>"""
     assert parse_cik_search(atom)[0] == ("0001656456", "Appaloosa LP")
+
+
+FORM4_PLAN = b"""<?xml version="1.0"?><ownershipDocument><schemaVersion>X0508</schemaVersion>
+<issuer><issuerCik>1</issuerCik><issuerName>Demo Corp</issuerName><issuerTradingSymbol>DEMO</issuerTradingSymbol></issuer>
+<aff10b5One>1</aff10b5One>
+<nonDerivativeTable>
+ <nonDerivativeTransaction><securityTitle><value>Common Stock</value></securityTitle>
+  <transactionDate><value>2025-05-01</value></transactionDate>
+  <transactionCoding><transactionCode>S</transactionCode><footnoteId id="F1"/></transactionCoding>
+  <transactionAmounts><transactionShares><value>500</value></transactionShares>
+   <transactionPricePerShare><value>10</value></transactionPricePerShare>
+   <transactionAcquiredDisposedCode><value>D</value></transactionAcquiredDisposedCode></transactionAmounts>
+ </nonDerivativeTransaction>
+ <nonDerivativeTransaction><securityTitle><value>Common Stock</value></securityTitle>
+  <transactionDate><value>2025-05-02</value></transactionDate>
+  <transactionCoding><transactionCode>P</transactionCode></transactionCoding>
+  <transactionAmounts><transactionShares><value>100</value></transactionShares>
+   <transactionPricePerShare><value>9</value></transactionPricePerShare>
+   <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode></transactionAmounts>
+ </nonDerivativeTransaction>
+</nonDerivativeTable>
+<footnotes><footnote id="F1">Sold pursuant to a Rule 10b5-1 trading plan adopted on January 3, 2025.</footnote></footnotes>
+</ownershipDocument>"""
+
+
+def test_form4_10b5_1_plan_detection():
+    sale, buy = parse_form4(FORM4_PLAN, "acc")
+    assert sale["planned"] is True and buy["planned"] is False  # note explicite : seule la vente est programmée
+    box_only = FORM4_PLAN.replace(b"10b5-1", b"trading")
+    assert all(r["planned"] for r in parse_form4(box_only, "acc"))  # case cochée sans précision : tout programmé
+    no_box = box_only.replace(b"<aff10b5One>1</aff10b5One>", b"<aff10b5One>0</aff10b5One>")
+    assert not any(r["planned"] for r in parse_form4(no_box, "acc"))
+    assert not any(r["planned"] for r in parse_form4((FIX / "form4.xml").read_bytes(), "acc"))  # avant 2023

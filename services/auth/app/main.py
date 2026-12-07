@@ -86,6 +86,7 @@ class AlertIn(BaseModel):
     discord_webhook: str | None = Field(None, max_length=300)
     sms_number: str | None = Field(None, max_length=20)
     only_buys: bool = False
+    only_open_market: bool = False  # achats/ventes au marché libre seulement (hors attributions, plans 10b5-1)
 
 
 class DiscordTestIn(BaseModel):
@@ -388,7 +389,7 @@ def list_alerts(user: dict = Depends(current_user), conn: Connection = Depends(d
         SELECT p.slug, p.full_name, p.country, p.category,
                (CASE WHEN EXISTS (SELECT 1 FROM person_photos ph WHERE ph.person_id = p.id)
                      THEN '/api/persons/' || p.slug || '/photo' END) AS photo_url,
-               a.by_email, a.discord_webhook, a.sms_number, a.only_buys, a.created_at, a.last_checked_at,
+               a.by_email, a.discord_webhook, a.sms_number, a.only_buys, a.only_open_market, a.created_at, a.last_checked_at,
                (SELECT json_agg(d ORDER BY d.created_at DESC) FROM (
                     SELECT channel, status, detail, n_transactions, created_at FROM alert_deliveries
                     WHERE alert_id = a.id ORDER BY created_at DESC LIMIT 5) d) AS deliveries
@@ -407,7 +408,8 @@ def _check_alert(body: AlertIn) -> AlertIn:
         raise HTTPException(422, "Numéro au format international requis (+33612345678)")
     if not (body.by_email or hook or sms):
         raise HTTPException(422, "Choisissez au moins un canal")
-    return AlertIn(by_email=body.by_email, discord_webhook=hook, sms_number=sms, only_buys=body.only_buys)
+    return AlertIn(by_email=body.by_email, discord_webhook=hook, sms_number=sms, only_buys=body.only_buys,
+                   only_open_market=body.only_open_market)
 
 
 @app.put("/alerts/{slug}")
@@ -417,11 +419,12 @@ def put_alert(slug: str, body: AlertIn, user: dict = Depends(require_pro), conn:
         raise HTTPException(404, "Personne introuvable")
     b = _check_alert(body)
     conn.execute(text("""
-        INSERT INTO user_alerts (user_id, person_id, by_email, discord_webhook, sms_number, only_buys)
-        VALUES (:u, :p, :e, :d, :s, :b)
+        INSERT INTO user_alerts (user_id, person_id, by_email, discord_webhook, sms_number, only_buys, only_open_market)
+        VALUES (:u, :p, :e, :d, :s, :b, :om)
         ON CONFLICT (user_id, person_id) DO UPDATE SET by_email=EXCLUDED.by_email, discord_webhook=EXCLUDED.discord_webhook,
-            sms_number=EXCLUDED.sms_number, only_buys=EXCLUDED.only_buys"""),
-        {"u": user["id"], "p": p["id"], "e": b.by_email, "d": b.discord_webhook, "s": b.sms_number, "b": b.only_buys})
+            sms_number=EXCLUDED.sms_number, only_buys=EXCLUDED.only_buys, only_open_market=EXCLUDED.only_open_market"""),
+        {"u": user["id"], "p": p["id"], "e": b.by_email, "d": b.discord_webhook, "s": b.sms_number, "b": b.only_buys,
+         "om": b.only_open_market})
     return b.model_dump()
 
 

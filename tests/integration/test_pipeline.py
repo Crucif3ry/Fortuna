@@ -694,3 +694,30 @@ def test_curate_germany_keeps_dax_leaders_and_remembers_dropped():
         left = {r[0] for r in c.execute(text("SELECT full_name FROM persons WHERE country='DE'"))}
     assert left == {"Christian Klein", "Roland Busch"}  # dirigeants acheteurs gardés, vendeur du conseil écarté
     assert DeBafinConnector(http).run() == 0  # nouveau passage : le profil écarté ne revient pas
+
+
+def test_real_buys_filter(api):
+    """« Achat réel » : seuls les achats au marché libre (Form 4 code P) ; l'attribution (code A) et une vente
+    programmée (10b5-1) sont exclues partout (profil, fil récent, Insiders)."""
+    from fortuna_common.db import transaction
+    from sqlalchemy import text
+
+    all_tx = api.get("/persons/test-exec/transactions").json()["items"]
+    real = api.get("/persons/test-exec/transactions", params={"real": "true"}).json()["items"]
+    assert {t["tx_type"] for t in all_tx} - {"BUY"}  # la fixture contient autre chose qu'un achat au marché
+    assert real and all(t["tx_type"] == "BUY" and t["open_market"] for t in real)
+    with transaction() as c:
+        pid = c.execute(text("SELECT id FROM persons WHERE slug='test-exec'")).scalar_one()
+        sid = c.execute(text("SELECT id FROM securities WHERE market_symbol='TSLA'")).scalar()
+        for ref, code, ttype, planned in (("plan-1", "S", "SELL", True), ("grant-1", "A", "GRANT", False)):
+            c.execute(text("""INSERT INTO transactions (person_id, security_id, source, source_ref, tx_date, tx_type,
+                                  asset_description, shares, price, currency, is_planned, raw)
+                              VALUES (:p, :s, 'sec_form4', :r, current_date - 3, :t, 'Tesla', 10, 200, 'USD', :pl,
+                                      CAST(:raw AS jsonb))"""),
+                      {"p": pid, "s": sid, "r": ref, "t": ttype, "pl": planned, "raw": f'{{"code": "{code}"}}'})
+        flags = dict(c.execute(text("SELECT source_ref, open_market FROM transactions WHERE source_ref IN ('plan-1', 'grant-1')")).all())
+    assert flags == {"plan-1": False, "grant-1": False}
+    feed = api.get("/transactions/recent", params={"real": "true"}).json()
+    assert feed and all(t["tx_type"] == "BUY" and t["open_market"] for t in feed)
+    ins = api.get("/insiders", params={"days": 365}).json()
+    assert ins["real"] is True and not any(t.get("tx_type") == "SELL" for t in ins["recent"])

@@ -176,6 +176,8 @@ img { max-width: 100%; }
   color: var(--on-navy); padding: 0 12px; font-size: 0.82rem; font-weight: 650; letter-spacing: 0.04em; cursor: pointer;
 }
 .pill-select option { color: #0c1220; }
+/* largeur fixe : le libellé de l'option choisie change de longueur entre FR et EN */
+.pill-select.fixed-select { width: 9rem; }
 .pill-btn:hover, .pill-select:hover { border-color: var(--gold-1); }
 .user-pill { display: flex; align-items: center; gap: 8px; color: var(--on-navy); padding: 3px 12px 3px 3px; border-radius: 999px; border: 1px solid rgb(255 255 255 / 16%); font-weight: 600; font-size: 0.9rem; }
 .user-pill:hover { text-decoration: none; border-color: var(--gold-1); }
@@ -223,6 +225,7 @@ img { max-width: 100%; }
 .tx-badge.buy { color: var(--pos); background: color-mix(in srgb, var(--buy) 12%, transparent); }
 .tx-badge.sell { color: var(--neg); background: color-mix(in srgb, var(--sell) 12%, transparent); }
 .tx-badge.other { color: var(--text-2); background: var(--surface-2); }
+.tx-flag { display: inline-block; margin-left: 6px; font-size: 0.72rem; font-weight: 600; color: var(--text-2); border: 1px solid var(--border); padding: 1px 6px; border-radius: 999px; white-space: nowrap; vertical-align: middle; }
 .ticker { font-weight: 700; letter-spacing: 0.02em; }
 .ticker-chip { font-size: 0.7rem; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); color: var(--text-2); text-transform: uppercase; letter-spacing: 0.06em; }
 .strong-link { font-weight: 620; color: var(--text-1); }
@@ -512,7 +515,7 @@ tr.revoked td { opacity: 0.55; }
 .tw { display: inline-grid; justify-items: center; }
 .tw > * { grid-area: 1 / 1; white-space: nowrap; }
 .tw-alt { visibility: hidden; }
-th .tw, .tag .tw, .tx-badge .tw { justify-items: start; }
+th .tw, .tag .tw, .tx-badge .tw, .tx-flag .tw { justify-items: start; }
 th.num .tw { justify-items: end; }
 .pill-btn { width: 44px; justify-content: center; text-align: center; }
 /* sous-titre d'identité sur une ligne : la hauteur des lignes ne dépend plus de la langue */

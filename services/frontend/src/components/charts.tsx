@@ -19,6 +19,7 @@ import { api, type Activity, type Performance, type Position, type SectorRow } f
 import { fmtDate, fmtMonth, fmtPct, locale, perfClass } from "../format";
 import { sectorLabel } from "../i18n";
 import { useSession } from "../session";
+import { Both } from "./ui";
 
 // Ordre catégoriel fixe (validé daltonisme), 8 couleurs max ; au-delà tout va dans « Autres » (gris).
 const SLOTS = 8;
@@ -261,7 +262,7 @@ export function PerformanceChart({ slug }: { slug: string }) {
         <div className="segmented" role="radiogroup" aria-label={t("perf.title")}>
           {(["1y", "3y", "5y"] as const).map((p) => (
             <button key={p} type="button" role="radio" aria-checked={period === p} className={period === p ? "on" : ""} onClick={() => setPeriod(p)}>
-              {lang === "fr" ? p.replace("y", " an") + (p === "1y" ? "" : "s") : p.replace("y", " yr")}
+              <Both render={(l) => (l === "fr" ? p.replace("y", " an") + (p === "1y" ? "" : "s") : p.replace("y", " yr"))} />
             </button>
           ))}
         </div>

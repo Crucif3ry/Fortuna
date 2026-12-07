@@ -59,6 +59,10 @@ TX_USD = f"""COALESCE(COALESCE(t.amount, t.shares * t.price) * {_fx('t.currency'
                       t.shares * {CLOSE_AT} * {_fx(SEC_CUR)})"""
 
 
+# « achat réel » : achat au marché libre (Form 4 code P, BaFin/CNMV/AMF hors souscription, élus), hors plan 10b5-1
+REAL_BUY = "(t.open_market AND t.tx_type = 'BUY')"
+
+
 def db():
     with get_engine().connect() as conn:
         yield conn
@@ -298,6 +302,8 @@ def person_transactions(
     slug: str,
     conn: Connection = Depends(db),
     tx_type: Literal["BUY", "SELL", "EXCHANGE", "GRANT", "EXERCISE", "GIFT", "OTHER"] | None = Query(None, alias="type"),
+    real: bool = Query(False, description="achats réels : achats au marché libre seulement (hors attributions, exercices, "
+                                          "souscriptions, plans 10b5-1)"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     v: Viewer = Depends(viewer),
@@ -306,6 +312,8 @@ def person_transactions(
     cutoff = history_cutoff(v)
     params = {"id": p["id"], "limit": limit, "offset": offset, "t": tx_type, "cut": cutoff}
     filt = "AND t.tx_type = :t" if tx_type else ""
+    if real:
+        filt += f" AND {REAL_BUY}"
     locked = 0
     if cutoff:
         locked = fetch_one(conn, f"SELECT count(*)::int n FROM transactions t WHERE t.person_id=:id {filt} AND t.tx_date < :cut",
@@ -313,6 +321,7 @@ def person_transactions(
         filt += " AND t.tx_date >= :cut"
     items = fetch_all(conn, f"""
         SELECT t.id, t.tx_date, t.filed_date, t.tx_type, t.source, t.source_url, t.shares::float, t.price::float,
+               t.open_market, t.is_planned,
                t.amount_min::float, t.amount_max::float, t.amount::float, t.currency, t.ownership, t.asset_description,
                s.ticker, s.market_symbol, s.name AS security_name, s.sector,
                {EST_AMOUNT}::float AS amount_est, s.currency AS est_currency
@@ -420,10 +429,11 @@ def recent_transactions(
     conn: Connection = Depends(db),
     country: Country | None = None,
     tx_type: Literal["BUY", "SELL"] | None = Query(None, alias="type"),
+    real: bool = False,
     limit: int = Query(25, ge=1, le=100),
     v: Viewer = Depends(viewer),
 ):
-    where = ["t.tx_type IN ('BUY','SELL')"]
+    where = ["t.tx_type IN ('BUY','SELL')"] + ([REAL_BUY] if real else [])
     cut = history_cutoff(v)
     if cut:
         where.append("t.tx_date >= :cut")
@@ -433,7 +443,7 @@ def recent_transactions(
         where.append("t.tx_type = :t")
     return fetch_all(conn, f"""
         SELECT t.tx_date, t.tx_type, t.amount::float, t.amount_min::float, t.amount_max::float, t.currency,
-               {EST_AMOUNT}::float AS amount_est, s.currency AS est_currency,
+               {EST_AMOUNT}::float AS amount_est, s.currency AS est_currency, t.open_market, t.is_planned,
                t.source, t.asset_description, s.ticker, s.market_symbol, s.name AS security_name,
                p.slug, p.full_name, {PHOTO} AS photo_url, p.country, p.category
         FROM transactions t JOIN persons p ON p.id = t.person_id LEFT JOIN securities s ON s.id = t.security_id
@@ -585,12 +595,15 @@ INSIDER_SOURCES = ("sec_form4", "de_bafin", "es_cnmv", "fr_amf")
 
 @app.get("/insiders")
 def insiders(days: int = Query(90, ge=7, le=365), country: Country | None = None, min_insiders: int = Query(2, ge=2, le=10),
+             real: bool = Query(True, description="marché libre seulement : hors attributions, exercices, souscriptions "
+                                                  "et ventes programmées (10b5-1)"),
              conn: Connection = Depends(db), v: Viewer = Depends(require_pro)):
     """Vue « Insiders » : achats/ventes récents des dirigeants (Form 4, BaFin, CNMV, AMF) par secteur, et
-    consensus d'achat = titres achetés par au moins `min_insiders` dirigeants distincts, sans vente nette."""
+    consensus d'achat = titres achetés par au moins `min_insiders` dirigeants distincts, sans vente nette.
+    Par défaut, seules les opérations au marché libre comptent (`real`)."""
     params = {"src": list(INSIDER_SOURCES), "since": date.today() - timedelta(days=days), "country": country,
               "k": min_insiders}
-    cf = "AND p.country = :country" if country else ""
+    cf = ("AND p.country = :country" if country else "") + (" AND t.open_market" if real else "")
     base = f"""FROM transactions t JOIN persons p ON p.id = t.person_id JOIN securities s ON s.id = t.security_id
                WHERE t.source = ANY(:src) AND t.tx_type IN ('BUY', 'SELL') AND t.tx_date >= :since {cf}"""
     sectors = fetch_all(conn, f"""
@@ -619,4 +632,5 @@ def insiders(days: int = Query(90, ge=7, le=365), country: Country | None = None
                COALESCE(s.sector, 'Non classé') AS sector, p.slug, p.full_name, {PHOTO} AS photo_url, p.country,
                p.role, p.organization
         {base} AND t.tx_type = 'BUY' ORDER BY t.tx_date DESC, t.id DESC LIMIT 40""", **params)
-    return {"days": days, "min_insiders": min_insiders, "sectors": sectors, "consensus": consensus, "recent": recent}
+    return {"days": days, "min_insiders": min_insiders, "real": real, "sectors": sectors, "consensus": consensus,
+            "recent": recent}

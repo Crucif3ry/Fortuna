@@ -149,7 +149,7 @@ export function ExportMenu({ slug }: { slug: string }) {
   );
 }
 
-const EMPTY_ALERT: AlertConfig = { by_email: true, discord_webhook: "", sms_number: "", only_buys: false };
+const EMPTY_ALERT: AlertConfig = { by_email: true, discord_webhook: "", sms_number: "", only_buys: false, only_open_market: false };
 
 /** Alerte temps réel par personnalité (Pro) : e-mail, webhook Discord (avec test), SMS. */
 export function AlertButton({ slug, name }: { slug: string; name: string }) {
@@ -168,7 +168,14 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
         setChannels(r.channels);
         const a = r.alerts.find((x) => x.slug === slug);
         setExists(!!a);
-        if (a) setCfg({ by_email: a.by_email, discord_webhook: a.discord_webhook ?? "", sms_number: a.sms_number ?? "", only_buys: a.only_buys });
+        if (a)
+          setCfg({
+            by_email: a.by_email,
+            discord_webhook: a.discord_webhook ?? "",
+            sms_number: a.sms_number ?? "",
+            only_buys: a.only_buys,
+            only_open_market: a.only_open_market,
+          });
       })
       .catch(() => undefined);
   }, [slug, user, isPro]);
@@ -244,6 +251,14 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
               <label className="check">
                 <input type="checkbox" checked={cfg.only_buys} onChange={(e) => setCfg({ ...cfg, only_buys: e.target.checked })} />
                 {t("alerts.onlyBuys")}
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={cfg.only_open_market}
+                  onChange={(e) => setCfg({ ...cfg, only_open_market: e.target.checked })}
+                />
+                {t("alerts.onlyOpenMarket")}
               </label>
               {msg && (
                 <p className={msg.kind === "ok" ? "form-ok" : "form-error"} role="status">

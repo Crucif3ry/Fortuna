@@ -121,6 +121,10 @@ export interface Transaction {
   market_symbol: string | null;
   security_name: string | null;
   sector: string | null;
+  /** achat ou vente au marché libre (hors rémunération et plans programmés) */
+  open_market?: boolean;
+  /** plan de cession programmé (règle 10b5-1) */
+  is_planned?: boolean;
 }
 
 export interface Snapshot {
@@ -294,6 +298,7 @@ export interface Performance {
 export interface Insiders {
   days: number;
   min_insiders: number;
+  real?: boolean;
   sectors: { sector: string; n_buys: number; n_sells: number; n_buyers: number; buy_usd: number; sell_usd: number }[];
   consensus: {
     ticker: string | null;
@@ -330,6 +335,7 @@ export interface AlertConfig {
   discord_webhook: string | null;
   sms_number: string | null;
   only_buys: boolean;
+  only_open_market: boolean;
 }
 
 export interface AlertRow extends AlertConfig {
@@ -422,7 +428,7 @@ async function download(path: string, fallbackName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function qs(params: Record<string, string | number | undefined | null>) {
+function qs(params: Record<string, string | number | boolean | undefined | null>) {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
   const s = p.toString();
@@ -436,7 +442,7 @@ export const api = {
   person: (slug: string) => request<PersonDetail>(`/api/persons/${encodeURIComponent(slug)}`),
   positions: (slug: string) => request<PositionsResult>(`/api/persons/${encodeURIComponent(slug)}/positions`),
   sectors: (slug: string) => request<SectorRow[]>(`/api/persons/${encodeURIComponent(slug)}/sectors`),
-  transactions: (slug: string, p: { type?: string; limit?: number; offset?: number }) =>
+  transactions: (slug: string, p: { type?: string; real?: boolean; limit?: number; offset?: number }) =>
     request<TxResult>(`/api/persons/${encodeURIComponent(slug)}/transactions${qs(p)}`),
   activity: (slug: string) => request<Activity>(`/api/persons/${encodeURIComponent(slug)}/activity`),
   unlisted: (slug: string) => request<UnlistedHolding[]>(`/api/persons/${encodeURIComponent(slug)}/unlisted`),
@@ -444,11 +450,12 @@ export const api = {
   holders: (q: string, country?: string) =>
     request<{ securities: SecurityHit[]; holders: Holder[] }>(`/api/holders${qs({ q, country })}`),
   security: (symbol: string) => request<SecurityDetail>(`/api/securities/${encodeURIComponent(symbol)}`),
-  recent: (p: { country?: string; type?: string; limit?: number }) => request<FeedItem[]>(`/api/transactions/recent${qs(p)}`),
+  recent: (p: { country?: string; type?: string; real?: boolean; limit?: number }) => request<FeedItem[]>(`/api/transactions/recent${qs(p)}`),
   fx: () => request<Record<string, number | string | null>>("/api/fx"),
   performance: (slug: string, period: string, benchmark?: string) =>
     request<Performance>(`/api/persons/${encodeURIComponent(slug)}/performance${qs({ period, benchmark })}`),
-  insiders: (p: { days?: number; country?: string }) => request<Insiders>(`/api/insiders${qs(p)}`),
+  insiders: (p: { days?: number; country?: string; real?: boolean }) =>
+    request<Insiders>(`/api/insiders${qs({ ...p, real: p.real === undefined ? undefined : String(p.real) })}`),
   exportCsv: (slug: string, kind: "positions" | "transactions") =>
     download(`/api/persons/${encodeURIComponent(slug)}/export.csv${qs({ kind })}`, `fortuna-${slug}-${kind}.csv`),
 

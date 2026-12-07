@@ -14,16 +14,17 @@ export function InsidersPage() {
   const { isPro, money, t, lang, plan } = useSession();
   const [days, setDays] = useState<Days>("90");
   const [country, setCountry] = useState<string>("ALL");
+  const [scope, setScope] = useState<"real" | "all">("real");
   const [data, setData] = useState<Insiders | null>(null);
 
   useEffect(() => {
     if (!isPro) return;
     setData(null);
     api
-      .insiders({ days: Number(days), country: country === "ALL" ? undefined : country })
+      .insiders({ days: Number(days), country: country === "ALL" ? undefined : country, real: scope === "real" })
       .then(setData)
       .catch(() => setData({ days: Number(days), min_insiders: 2, sectors: [], consensus: [], recent: [] }));
-  }, [days, country, isPro, plan]);
+  }, [days, country, scope, isPro, plan]);
 
   if (!isPro)
     return (
@@ -43,13 +44,22 @@ export function InsidersPage() {
           <p className="muted">{t("insiders.subtitle")}</p>
         </div>
         <div className="filters">
+          <Segmented<"real" | "all">
+            label={t("insiders.realHelp")}
+            value={scope}
+            onChange={setScope}
+            options={[
+              { value: "real", label: <Tw k="insiders.realOnly" />, title: t("insiders.realHelp") },
+              { value: "all", label: <Tw k="insiders.allOps" /> },
+            ]}
+          />
           <Segmented<Days>
             label={t("insiders.title")}
             value={days}
             onChange={setDays}
             options={(["30", "90", "180"] as const).map((d) => ({ value: d, label: <Tw k="insiders.days" vars={{ n: d }} /> }))}
           />
-          <select className="pill-select" value={country} onChange={(e) => setCountry(e.target.value)} aria-label={t("filter.country")}>
+          <select className="pill-select fixed-select" value={country} onChange={(e) => setCountry(e.target.value)} aria-label={t("filter.country")}>
             <option value="ALL">{t("filter.all")}</option>
             {COUNTRIES.filter((c) => ["US", "DE", "ES", "FR"].includes(c)).map((c) => (
               <option key={c} value={c}>

@@ -4,6 +4,7 @@ Source officielle : EDGAR. Le XML brut du formulaire est parsé (ownershipDocume
 """
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from fortuna_common.db import transaction
@@ -29,9 +30,30 @@ def raw_xml_path(primary_document: str) -> str:
     return parts[-1] if len(parts) > 1 and parts[0].lower().startswith("xsl") else primary_document
 
 
+PLAN_RE = re.compile(r"10b5\s*-\s*1", re.I)
+
+
+def planned_flags(root) -> tuple[bool, set[str]]:
+    """Plan de cession programmé (règle 10b5-1) : case `aff10b5One` du formulaire (depuis avril 2023) et notes de bas
+    de page qui le mentionnent. Renvoie (case cochée, identifiants des notes citant 10b5-1)."""
+    box = (text_of(root, "aff10b5One") or "").strip().lower() in ("1", "true", "y", "yes")
+    notes = {fn.get("id") for fn in iter_local(root, "footnote") if fn.get("id") and PLAN_RE.search("".join(fn.itertext()))}
+    return box, notes
+
+
+def is_planned(tx, box: bool, notes: set[str]) -> bool:
+    """Une opération relève d'un plan 10b5-1 si elle cite une note qui le mentionne ; case cochée sans aucune note
+    explicite : toutes les opérations du formulaire sont considérées programmées (prudent)."""
+    refs = {n.get("id") for n in iter_local(tx, "footnoteId")}
+    if refs & notes:
+        return True
+    return box and not notes
+
+
 def parse_form4(xml: bytes, accession: str) -> list[dict]:
     """Renvoie les transactions non dérivées (actions) d'un Form 4."""
     root = parse_xml(xml)
+    box, notes = planned_flags(root)
     issuer = find(root, "issuer")
     ticker = (text_of(issuer, "issuerTradingSymbol") or "").upper().strip() or None
     if ticker in ("NONE", "N/A"):
@@ -61,6 +83,7 @@ def parse_form4(xml: bytes, accession: str) -> list[dict]:
             "ticker": ticker,
             "issuer": issuer_name,
             "issuer_cik": issuer_cik,
+            "planned": is_planned(tx, box, notes),
         })
     return out
 
@@ -112,7 +135,8 @@ class SecForm4Connector(Connector):
                         asset_description=f"{row['issuer']} — {row['title']}", security=sec,
                         source_url=url, filed_date=parse_date(f["filing_date"]), shares=row["shares"],
                         price=row["price"] if row["price"] else None, shares_after=row["after"],
-                        ownership=row["ownership"],
-                        raw={"code": row["code"], "acquired": row["acquired"], "nature": row["nature"]}))
+                        ownership=row["ownership"], is_planned=row["planned"],
+                        raw={"code": row["code"], "acquired": row["acquired"], "nature": row["nature"],
+                             "plan_10b5_1": row["planned"]}))
                 mark_ingested(c, SOURCE, acc, "ok", f"{len(rows)} lignes")
         return n

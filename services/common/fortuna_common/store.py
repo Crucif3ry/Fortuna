@@ -62,6 +62,7 @@ class TransactionIn:
     currency: str = "USD"
     shares_after: Decimal | None = None
     ownership: str | None = None
+    is_planned: bool = False  # plan de cession programmé (10b5-1)
     raw: dict[str, Any] = field(default_factory=dict)
 
 
@@ -177,14 +178,16 @@ def insert_transaction(conn: Connection, person_id: int, source: str, t: Transac
             t.amount = t.amount_min
     res = conn.execute(text("""
         INSERT INTO transactions (person_id, security_id, source, source_ref, source_url, tx_date, filed_date, tx_type,
-            shares, price, amount_min, amount_max, amount, currency, shares_after, ownership, asset_description, raw)
+            shares, price, amount_min, amount_max, amount, currency, shares_after, ownership, asset_description, raw,
+            is_planned)
         VALUES (:pid, :sid, :source, :ref, :url, :txd, :fd, :type, :shares, :price, :amin, :amax, :amount, :cur,
-            :after, :own, :desc, CAST(:raw AS JSONB))
+            :after, :own, :desc, CAST(:raw AS JSONB), :planned)
         ON CONFLICT (source, source_ref) DO NOTHING"""),
         {"pid": person_id, "sid": sid, "source": source, "ref": t.source_ref, "url": t.source_url, "txd": t.tx_date,
          "fd": t.filed_date, "type": t.tx_type, "shares": t.shares, "price": t.price, "amin": t.amount_min,
          "amax": t.amount_max, "amount": t.amount, "cur": t.currency, "after": t.shares_after, "own": t.ownership,
-         "desc": t.asset_description[:500], "raw": json.dumps(t.raw, default=str)})
+         "desc": t.asset_description[:500], "raw": json.dumps(t.raw, default=str),
+         "planned": t.is_planned})
     return res.rowcount > 0
 
 

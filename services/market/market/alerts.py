@@ -45,7 +45,7 @@ def _deliver(alert_id: int, channel: str, fn, n: int) -> None:
 def dispatch() -> int:
     with transaction() as c:
         alerts = fetch_all(c, """
-            SELECT a.id, a.person_id, a.by_email, a.discord_webhook, a.sms_number, a.only_buys, a.last_checked_at,
+            SELECT a.id, a.person_id, a.by_email, a.discord_webhook, a.sms_number, a.only_buys, a.only_open_market, a.last_checked_at,
                    u.email, p.full_name, p.slug, now() AS checked
             FROM user_alerts a JOIN users u ON u.id = a.user_id JOIN persons p ON p.id = a.person_id
             WHERE u.plan = 'pro'""")
@@ -58,6 +58,7 @@ def dispatch() -> int:
                 FROM transactions t LEFT JOIN securities s ON s.id = t.security_id
                 WHERE t.person_id = :p AND t.created_at > :since AND t.created_at <= :now
                   AND t.tx_type {"= 'BUY'" if a["only_buys"] else "IN ('BUY', 'SELL')"}
+                  {"AND t.open_market" if a["only_open_market"] else ""}
                 ORDER BY t.tx_date DESC""", p=a["person_id"], since=a["last_checked_at"], now=a["checked"])
             c.execute(text("UPDATE user_alerts SET last_checked_at = :now WHERE id = :id"), {"now": a["checked"], "id": a["id"]})
         if not txs:

@@ -66,6 +66,24 @@ export function TxBadge({ type }: { type: TxType }) {
   );
 }
 
+/** Mentions sous le type d'opération : plan de cession programmé (10b5-1), rémunération (attribution, exercice). */
+export function TxFlags({ t }: { t: { tx_type: TxType; is_planned?: boolean } }) {
+  const { t: tr } = useSession();
+  if (t.is_planned)
+    return (
+      <span className="tx-flag" title={tr("tx.plannedHelp")}>
+        <Tw k="tx.planned" />
+      </span>
+    );
+  if (t.tx_type === "GRANT" || t.tx_type === "EXERCISE")
+    return (
+      <span className="tx-flag" title={tr("tx.compensationHelp")}>
+        <Tw k="tx.compensation" />
+      </span>
+    );
+  return null;
+}
+
 export function PersonLink({ slug, name }: { slug: string; name: string }) {
   return (
     <Link to={`/personne/${slug}`} className="strong-link">
@@ -190,7 +208,7 @@ export function Segmented<T extends string>({
   label,
 }: {
   value: T;
-  options: { value: T; label: ReactNode }[];
+  options: { value: T; label: ReactNode; title?: string }[];
   onChange: (v: T) => void;
   label: string;
 }) {
@@ -203,6 +221,7 @@ export function Segmented<T extends string>({
           role="radio"
           aria-checked={value === o.value}
           className={value === o.value ? "on" : ""}
+          title={o.title}
           onClick={() => onChange(o.value)}
         >
           {o.label}

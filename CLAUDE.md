@@ -74,6 +74,12 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
 - Profil `activity` dont le portefeuille reconstitué est valorisé (Trump, Pelosi) : KPI de valorisation/performance
   (« Valorisation estimée ») + flux dans la carte d'activité. Pipeline : calcul juste après les cours récents, puis
   rattrapage 5 ans et recalcul ; cours prioritaires pour les titres les plus déclarés.
+- **Achat réel** (009) : `transactions.open_market` est une colonne **calculée en base** (achat/vente au marché libre :
+  Form 4 codes P/S, BaFin/CNMV/AMF hors souscription, élus toujours) et exclut `is_planned` (plan 10b5-1 lu par
+  `sec_form4.planned_flags` : case `aff10b5One` + notes citant 10b5-1 ; case seule = tout le formulaire). Filtre
+  `real` sur `/persons/{slug}/transactions` et `/transactions/recent` (`REAL_BUY` = achat au marché), `/insiders`
+  (`real=true` par défaut), alertes `only_open_market`. UI : onglet « Achats réels », mentions `<TxFlags>` (« Plan 10b5-1 »,
+  « Rémunération »). Les Form 4 antérieurs à avril 2023 n'ont pas la case : considérés non programmés.
 - **Montant estimé** : opération sans montant ni prix (Form 4 exercice/don/attribution, ventes sans prix) →
   quantité × cours de clôture du jour (`amount_est` + `est_currency` dans les listes d'opérations, affiché « ≈ » par
   `<Amount>`) ; le même repli est dans `TX_USD` (volumes, mensuel, secteurs, Insiders).
@@ -169,10 +175,11 @@ Migrations appliquées :
 | 006_plans_alerts_api | plan, alertes, clés API, indices |
 | 007_period_perf | perf 1m/1a/5a, `price_backfill_at` |
 | 008_user_avatars | photos des utilisateurs, `data_sm` |
+| 009_open_market | `is_planned`, `open_market` (calculée), alertes `only_open_market` |
 
-La prochaine migration est la 009.
+La prochaine migration est la 010.
 
-État des tests : 43 tests unitaires (collector + market) et 21 tests d'intégration, tous verts.
+État des tests : 44 tests unitaires (collector + market) et 22 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
 - vrai paiement : webhook du prestataire → `users.plan`, puis `BILLING_MODE` ≠ simulation ;
@@ -295,3 +302,9 @@ pytest tests/integration/test_pipeline.py::test_<nom> -x   # nécessite postgres
 - Playwright : l'en-tête contient un champ de recherche, viser le formulaire par `main form input` ; prévoir des
   expressions FR|EN dans les sélecteurs par nom.
 - Un abonné Pro ne peut plus repasser en gratuit par l'API : pour tester un retour au gratuit, modifier `users.plan` en base.
+- Playwright + compte `admin` : la langue est enregistrée **côté serveur** à chaque bascule FR/EN ; un script qui bascule
+  doit revenir à la langue de départ, sinon la session suivante démarre dans l'autre langue.
+- Docker Hub peut répondre 429 (images de base) : lancer alors api / auth en `uvicorn` (ports 8000 / 8001), une petite
+  passerelle sur :8080 qui retire les préfixes `/api` et `/auth`, et `npx vite` (son proxy vise :8080).
+- Migrations : le runner passe le SQL à psycopg, un `%` littéral (ex. `LIKE 'x%'`) casse l'exécution → `starts_with()`.
+- `<select>` natif : sa largeur suit le libellé choisi → classe `fixed-select` pour éviter le décalage FR/EN.

@@ -12,13 +12,13 @@ import {
 } from "../api";
 import { ActivityChart, FlowBars, PerformanceChart, PortfolioPie, SectorBars } from "../components/charts";
 import { AlertButton, ExportMenu, LockedRows, ProBadge, ProTeaser } from "../components/pro";
-import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, TxBadge, Tw } from "../components/ui";
+import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, TxBadge, TxFlags, Tw } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { orgLabel, roleLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
 
 type SortKey = "value_usd" | "perf_pct" | "weight_pct" | "name";
-type TxFilter = "ALL" | "BUY" | "SELL";
+type TxFilter = "ALL" | "BUY" | "SELL" | "REAL";
 
 export function PersonPage() {
   const { slug = "" } = useParams();
@@ -56,7 +56,12 @@ export function PersonPage() {
   useEffect(() => {
     setTxs(null);
     api
-      .transactions(slug, { type: txFilter === "ALL" ? undefined : txFilter, limit: TX_PAGE, offset: txPage * TX_PAGE })
+      .transactions(slug, {
+        type: txFilter === "ALL" || txFilter === "REAL" ? undefined : txFilter,
+        real: txFilter === "REAL" || undefined,
+        limit: TX_PAGE,
+        offset: txPage * TX_PAGE,
+      })
       .then(setTxs)
       .catch(() => setTxs({ total: 0, items: [], snapshots: [], locked: 0, locked_snapshots: 0, history_days: null }));
   }, [slug, txFilter, txPage, plan]);
@@ -374,6 +379,7 @@ export function PersonPage() {
               { value: "ALL", label: <Tw k="tx.all" /> },
               { value: "BUY", label: <Tw k="tx.buys" /> },
               { value: "SELL", label: <Tw k="tx.sells" /> },
+              { value: "REAL", label: <Tw k="tx.real" />, title: t("tx.realHelp") },
             ]}
           />
         }
@@ -402,6 +408,7 @@ export function PersonPage() {
                       <td className="nowrap">{fmtDate(lang, x.tx_date)}</td>
                       <td>
                         <TxBadge type={x.tx_type} />
+                        <TxFlags t={x} />
                       </td>
                       <td>
                         <div className="cell-person">
