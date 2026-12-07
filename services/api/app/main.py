@@ -62,6 +62,14 @@ TX_USD = f"""COALESCE(COALESCE(t.amount, t.shares * t.price) * {_fx('t.currency'
                       t.shares * {CLOSE_AT} * {_fx(SEC_CUR)})"""
 
 
+# commission de l'élu dont la juridiction couvre le secteur du titre (badge « Commission ») : à joindre après
+# `securities s`, colonnes committee_fr / committee_en (NULL sinon)
+COMMITTEE_JOIN = """LEFT JOIN LATERAL (
+    SELECT COALESCE(c.label_fr, c.name) AS committee_fr, COALESCE(c.label_en, c.name) AS committee_en
+    FROM person_committees pc JOIN committees c ON c.id = pc.committee_id
+    WHERE pc.person_id = t.person_id AND t.tx_type IN ('BUY', 'SELL') AND s.sector = ANY(c.sectors)
+    ORDER BY pc.rank NULLS LAST LIMIT 1) cm ON TRUE"""
+
 # « achat réel » : achat au marché libre (Form 4 code P, BaFin/CNMV/AMF hors souscription, élus), hors plan 10b5-1
 REAL_BUY = "(t.open_market AND t.tx_type = 'BUY')"
 
@@ -198,6 +206,12 @@ def get_person(slug: str, conn: Connection = Depends(db)):
     for s in srcs:
         s.update(SOURCES.get(s["source"], {"label": s["source"], "url": None}))
     p["sources"] = srcs
+    # élus américains : commissions plénières (congress-legislators) et secteurs qu'elles régulent
+    p["committees"] = fetch_all(conn, """
+        SELECT c.id, c.chamber, c.name, COALESCE(c.label_fr, c.name) AS label_fr, COALESCE(c.label_en, c.name) AS label_en,
+               c.sectors, pc.role
+        FROM person_committees pc JOIN committees c ON c.id = pc.committee_id
+        WHERE pc.person_id = :id ORDER BY cardinality(c.sectors) = 0, pc.rank NULLS LAST, c.id""", id=p["id"])
     return p
 
 
@@ -336,8 +350,9 @@ def person_transactions(
                t.open_market, t.is_planned,
                t.amount_min::float, t.amount_max::float, t.amount::float, t.currency, t.ownership, t.asset_description,
                s.ticker, s.market_symbol, s.name AS security_name, s.sector, s.isin, s.country,
-               t.security_id, {EST_AMOUNT}::float AS amount_est, s.currency AS est_currency
-        FROM transactions t LEFT JOIN securities s ON s.id = t.security_id
+               t.security_id, {EST_AMOUNT}::float AS amount_est, s.currency AS est_currency,
+               cm.committee_fr, cm.committee_en
+        FROM transactions t LEFT JOIN securities s ON s.id = t.security_id {COMMITTEE_JOIN}
         WHERE t.person_id = :id {filt}
         ORDER BY t.tx_date DESC, t.id DESC LIMIT :limit OFFSET :offset""", **params)
     _pea(items, v)
@@ -462,8 +477,9 @@ def recent_transactions(
         SELECT t.tx_date, t.tx_type, t.amount::float, t.amount_min::float, t.amount_max::float, t.currency,
                {EST_AMOUNT}::float AS amount_est, s.currency AS est_currency, t.open_market, t.is_planned,
                t.source, t.asset_description, s.ticker, s.market_symbol, s.name AS security_name,
-               p.slug, p.full_name, {PHOTO} AS photo_url, p.country, p.category
+               p.slug, p.full_name, {PHOTO} AS photo_url, p.country, p.category, cm.committee_fr, cm.committee_en
         FROM transactions t JOIN persons p ON p.id = t.person_id LEFT JOIN securities s ON s.id = t.security_id
+        {COMMITTEE_JOIN}
         WHERE {" AND ".join(where)} ORDER BY t.tx_date DESC, t.id DESC LIMIT :limit""",
         country=country, t=tx_type, limit=limit, cut=cut)
 

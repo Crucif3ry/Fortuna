@@ -1,0 +1,52 @@
+# Commissions du Congrès (thomas_id) -> libellés courts FR / EN et secteurs sous leur juridiction.
+# Secteurs = libellés de fortuna_common/sectors.py. Liste vide = commission affichée sur le profil, sans badge.
+# Les commissions trop générales (crédits, budget, règlement) n'ont volontairement aucun secteur.
+HSAG: {fr: "Agriculture", en: "Agriculture", sectors: [Biens de consommation de base, Matériaux]}
+SSAF: {fr: "Agriculture", en: "Agriculture", sectors: [Biens de consommation de base, Matériaux]}
+HSAS: {fr: "Défense", en: "Armed Services", sectors: [Industrie]}
+SSAS: {fr: "Défense", en: "Armed Services", sectors: [Industrie]}
+HSBA: {fr: "Services financiers", en: "Financial Services", sectors: [Finance, Immobilier]}
+SSBK: {fr: "Banque et logement", en: "Banking and Housing", sectors: [Finance, Immobilier]}
+HSIF: {fr: "Énergie et commerce", en: "Energy and Commerce", sectors: [Énergie, Santé, Communication, Technologie, Services publics]}
+SSEG: {fr: "Énergie et ressources naturelles", en: "Energy and Natural Resources", sectors: [Énergie, Matériaux, Services publics]}
+HSII: {fr: "Ressources naturelles", en: "Natural Resources", sectors: [Énergie, Matériaux]}
+SSEV: {fr: "Environnement et travaux publics", en: "Environment and Public Works", sectors: [Services publics, Industrie]}
+HSPW: {fr: "Transports et infrastructures", en: "Transportation and Infrastructure", sectors: [Industrie, Services publics]}
+SSCM: {fr: "Commerce, sciences et transports", en: "Commerce, Science and Transportation", sectors: [Technologie, Communication, Industrie, Consommation discrétionnaire]}
+HSSY: {fr: "Sciences, espace et technologie", en: "Science, Space and Technology", sectors: [Technologie, Industrie]}
+HLIG: {fr: "Renseignement", en: "Intelligence", sectors: [Technologie, Industrie]}
+SLIN: {fr: "Renseignement", en: "Intelligence", sectors: [Technologie, Industrie]}
+HSHM: {fr: "Sécurité intérieure", en: "Homeland Security", sectors: [Technologie]}
+SSGA: {fr: "Sécurité intérieure", en: "Homeland Security", sectors: [Technologie]}
+HSWM: {fr: "Voies et moyens (fiscalité)", en: "Ways and Means", sectors: [Santé, Finance]}
+SSFI: {fr: "Finances", en: "Finance", sectors: [Santé, Finance]}
+SSHR: {fr: "Santé, éducation et travail", en: "Health, Education, Labor and Pensions", sectors: [Santé]}
+SPAG: {fr: "Vieillissement", en: "Aging", sectors: [Santé]}
+HSVR: {fr: "Anciens combattants", en: "Veterans' Affairs", sectors: [Santé]}
+SSVA: {fr: "Anciens combattants", en: "Veterans' Affairs", sectors: [Santé]}
+HSJU: {fr: "Justice", en: "Judiciary", sectors: [Technologie, Communication]}
+SSJU: {fr: "Justice", en: "Judiciary", sectors: [Technologie, Communication]}
+HSZS: {fr: "Compétition stratégique avec la Chine", en: "China Select Committee", sectors: [Technologie]}
+HSAP: {fr: "Crédits", en: "Appropriations", sectors: []}
+SSAP: {fr: "Crédits", en: "Appropriations", sectors: []}
+HSBU: {fr: "Budget", en: "Budget", sectors: []}
+SSBU: {fr: "Budget", en: "Budget", sectors: []}
+HSED: {fr: "Éducation et travail", en: "Education and Workforce", sectors: []}
+HSFA: {fr: "Affaires étrangères", en: "Foreign Affairs", sectors: []}
+SSFR: {fr: "Relations étrangères", en: "Foreign Relations", sectors: []}
+HSGO: {fr: "Contrôle de l'administration", en: "Oversight", sectors: []}
+HSRU: {fr: "Règlement", en: "Rules", sectors: []}
+SSRA: {fr: "Règlement", en: "Rules and Administration", sectors: []}
+HSSM: {fr: "Petites entreprises", en: "Small Business", sectors: []}
+SSSB: {fr: "Petites entreprises", en: "Small Business", sectors: []}
+HSSO: {fr: "Éthique", en: "Ethics", sectors: []}
+SLET: {fr: "Éthique", en: "Ethics", sectors: []}
+HSHA: {fr: "Administration de la Chambre", en: "House Administration", sectors: []}
+SLIA: {fr: "Affaires amérindiennes", en: "Indian Affairs", sectors: []}
+JSEC: {fr: "Commission économique mixte", en: "Joint Economic", sectors: []}
+JSTX: {fr: "Fiscalité (commission mixte)", en: "Joint Taxation", sectors: []}
+JCSE: {fr: "Sécurité et coopération en Europe", en: "Security and Cooperation in Europe", sectors: []}
+SCNC: {fr: "Lutte contre les stupéfiants", en: "Narcotics Control", sectors: []}
+JSLC: {fr: "Bibliothèque du Congrès", en: "Library", sectors: []}
+JSPR: {fr: "Impression", en: "Printing", sectors: []}
+HSQJ: {fr: "Enquête sur le 6 janvier 2021", en: "January 6 Inquiry", sectors: []}

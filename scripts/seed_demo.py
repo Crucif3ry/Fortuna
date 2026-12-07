@@ -99,6 +99,33 @@ def seed_recent() -> None:
                     shares=Decimal(shares) if shares else None, is_planned=bool(extra.get("planned")), raw=raw))
 
 
+# commissions FICTIVES des élus de démonstration (identifiants et secteurs réels : market/committee_sectors.yaml)
+DEMO_COMMITTEES = {
+    "jane-example": [("HSBA", "Ranking Member", 2), ("HSIF", None, 14)],
+    "john-sample": [("HSAS", None, 8), ("HSAP", None, 20)],
+    "senatrice-demo": [("SSCM", "Chairman", 1), ("SSFI", None, 6)],
+    "representant-demo": [("HSSY", None, 5)],
+}
+
+
+def seed_committees() -> None:
+    from fortuna_common.db import transaction
+    from market.committees import sector_map
+    from sqlalchemy import text
+
+    with transaction() as c:
+        for cid, info in sector_map().items():
+            chamber = "senate" if cid.startswith("S") else "house" if cid.startswith("H") else "joint"
+            c.execute(text("""INSERT INTO committees (id, chamber, name, label_fr, label_en, sectors)
+                              VALUES (:id, :ch, :n, :fr, :en, :sec) ON CONFLICT (id) DO NOTHING"""),
+                      {"id": cid, "ch": chamber, "n": info["en"], "fr": info["fr"], "en": info["en"], "sec": info["sectors"]})
+        for slug, rows in DEMO_COMMITTEES.items():
+            for cid, role, rank in rows:
+                c.execute(text("""INSERT INTO person_committees (person_id, committee_id, role, rank)
+                                  SELECT id, :c, :r, :k FROM persons WHERE slug = :s AND is_demo
+                                  ON CONFLICT DO NOTHING"""), {"c": cid, "r": role, "k": rank, "s": slug})
+
+
 def seed_benchmarks() -> None:
     """Indices S&P 500 et CAC 40 SIMULÉS sur 5 ans (courbes de performance Pro hors réseau).
     N'écrase jamais un cours réel ; supprimés par --purge (le service market les recharge)."""
@@ -172,6 +199,7 @@ def seed() -> None:
                        "'john sample', 'claire exemple'))"))
     seed_recent()
     seed_benchmarks()
+    seed_committees()
     jobs.refresh_fx(http)
     jobs.enrich(http)
     jobs.refresh_prices(http)

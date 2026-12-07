@@ -88,6 +88,7 @@ class AlertIn(BaseModel):
     only_buys: bool = False
     only_open_market: bool = False  # achats/ventes au marché libre seulement (hors attributions, plans 10b5-1)
     min_convergence: int = Field(0, ge=0, le=50)  # score de convergence minimal du titre (0 = pas de filtre)
+    only_committee: bool = False  # élus : seulement un secteur régulé par une de leurs commissions
 
 
 class DiscordTestIn(BaseModel):
@@ -390,7 +391,7 @@ def list_alerts(user: dict = Depends(current_user), conn: Connection = Depends(d
         SELECT p.slug, p.full_name, p.country, p.category,
                (CASE WHEN EXISTS (SELECT 1 FROM person_photos ph WHERE ph.person_id = p.id)
                      THEN '/api/persons/' || p.slug || '/photo' END) AS photo_url,
-               a.by_email, a.discord_webhook, a.sms_number, a.only_buys, a.only_open_market, a.min_convergence, a.created_at, a.last_checked_at,
+               a.by_email, a.discord_webhook, a.sms_number, a.only_buys, a.only_open_market, a.min_convergence, a.only_committee, a.created_at, a.last_checked_at,
                (SELECT json_agg(d ORDER BY d.created_at DESC) FROM (
                     SELECT channel, status, detail, n_transactions, created_at FROM alert_deliveries
                     WHERE alert_id = a.id ORDER BY created_at DESC LIMIT 5) d) AS deliveries
@@ -410,7 +411,8 @@ def _check_alert(body: AlertIn) -> AlertIn:
     if not (body.by_email or hook or sms):
         raise HTTPException(422, "Choisissez au moins un canal")
     return AlertIn(by_email=body.by_email, discord_webhook=hook, sms_number=sms, only_buys=body.only_buys,
-                   only_open_market=body.only_open_market, min_convergence=body.min_convergence)
+                   only_open_market=body.only_open_market, min_convergence=body.min_convergence,
+                   only_committee=body.only_committee)
 
 
 @app.put("/alerts/{slug}")
@@ -421,13 +423,13 @@ def put_alert(slug: str, body: AlertIn, user: dict = Depends(require_pro), conn:
     b = _check_alert(body)
     conn.execute(text("""
         INSERT INTO user_alerts (user_id, person_id, by_email, discord_webhook, sms_number, only_buys, only_open_market,
-                                 min_convergence)
-        VALUES (:u, :p, :e, :d, :s, :b, :om, :mc)
+                                 min_convergence, only_committee)
+        VALUES (:u, :p, :e, :d, :s, :b, :om, :mc, :oc)
         ON CONFLICT (user_id, person_id) DO UPDATE SET by_email=EXCLUDED.by_email, discord_webhook=EXCLUDED.discord_webhook,
             sms_number=EXCLUDED.sms_number, only_buys=EXCLUDED.only_buys, only_open_market=EXCLUDED.only_open_market,
-            min_convergence=EXCLUDED.min_convergence"""),
+            min_convergence=EXCLUDED.min_convergence, only_committee=EXCLUDED.only_committee"""),
         {"u": user["id"], "p": p["id"], "e": b.by_email, "d": b.discord_webhook, "s": b.sms_number, "b": b.only_buys,
-         "om": b.only_open_market, "mc": b.min_convergence})
+         "om": b.only_open_market, "mc": b.min_convergence, "oc": b.only_committee})
     return b.model_dump()
 
 

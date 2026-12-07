@@ -806,3 +806,56 @@ def test_copy_portfolio(api, api_free):
         assert res.status_code == 200, bid
         assert len(res.json()["lines"]) == min(b["n_lines"], 20) or res.json()["unpriced"], bid
     assert api.post("/copy/simulate", json={"capital": 10}).status_code == 422
+
+
+def test_committee_badges(api, monkeypatch):
+    """Commissions : tags sur le profil d'un élu, badge sur ses opérations dans un secteur régulé, filtre d'alerte."""
+    from fortuna_common import notify
+    from fortuna_common.db import transaction
+    from market import alerts
+    from sqlalchemy import text
+
+    with transaction() as c:
+        pid = c.execute(text("SELECT id FROM persons WHERE slug = 'jane-example'")).scalar_one()
+        sector = c.execute(text("""SELECT s.sector FROM transactions t JOIN securities s ON s.id = t.security_id
+                                   WHERE t.person_id = :p AND t.tx_type IN ('BUY', 'SELL') AND s.sector IS NOT NULL
+                                   LIMIT 1"""), {"p": pid}).scalar_one()
+        c.execute(text("""INSERT INTO committees (id, chamber, name, label_fr, label_en, sectors) VALUES
+                          ('HSBA', 'house', 'House Committee on Financial Services', 'Services financiers',
+                           'Financial Services', ARRAY[:sec]),
+                          ('HSAP', 'house', 'House Committee on Appropriations', 'Crédits', 'Appropriations', '{}')
+                          ON CONFLICT (id) DO UPDATE SET sectors = EXCLUDED.sectors"""), {"sec": sector})
+        c.execute(text("""INSERT INTO person_committees (person_id, committee_id, role, rank) VALUES
+                          (:p, 'HSBA', 'Ranking Member', 2), (:p, 'HSAP', NULL, 9) ON CONFLICT DO NOTHING"""), {"p": pid})
+    d = api.get("/persons/jane-example").json()
+    assert [x["id"] for x in d["committees"]] == ["HSBA", "HSAP"]  # avec secteurs d'abord
+    assert d["committees"][0]["label_fr"] == "Services financiers" and d["committees"][0]["role"] == "Ranking Member"
+    items = api.get("/persons/jane-example/transactions").json()["items"]
+    flagged = [t for t in items if t["committee_fr"]]
+    assert flagged and all(t["sector"] == sector and t["tx_type"] in ("BUY", "SELL") for t in flagged)
+    assert all(t["committee_fr"] is None for t in items if t["sector"] != sector)
+    assert any(t["committee_en"] == "Financial Services" for t in api.get("/transactions/recent", params={"limit": 100}).json())
+    assert api.get("/persons/test-investor").json()["committees"] == []
+
+    # alerte « secteur de sa commission » : seule l'opération dans le secteur régulé part
+    with transaction() as c:
+        uid = c.execute(text("SELECT id FROM users WHERE plan = 'pro' ORDER BY id LIMIT 1")).scalar_one()
+        other = c.execute(text("SELECT id FROM securities WHERE sector IS DISTINCT FROM :s LIMIT 1"), {"s": sector}).scalar_one()
+        inside = c.execute(text("SELECT id FROM securities WHERE sector = :s LIMIT 1"), {"s": sector}).scalar_one()
+        c.execute(text("""INSERT INTO user_alerts (user_id, person_id, by_email, discord_webhook, only_committee, last_checked_at)
+                          VALUES (:u, :p, FALSE, 'https://discord.com/api/webhooks/1/x', TRUE, now() - interval '1 minute')
+                          ON CONFLICT (user_id, person_id) DO UPDATE SET only_committee = TRUE, by_email = FALSE,
+                              sms_number = NULL, discord_webhook = EXCLUDED.discord_webhook,
+                              last_checked_at = EXCLUDED.last_checked_at"""), {"u": uid, "p": pid})
+        for ref, sid in (("com-in", inside), ("com-out", other)):
+            c.execute(text("""INSERT INTO transactions (person_id, security_id, source, source_ref, tx_date, tx_type,
+                                                        asset_description, amount, currency)
+                              VALUES (:p, :s, 'us_house', :r, current_date, 'BUY', :r, 1000, 'USD')"""),
+                      {"p": pid, "s": sid, "r": ref})
+    sent = []
+    monkeypatch.setattr(notify, "send_discord", lambda url, msg: sent.append(msg))
+    alerts.dispatch()
+    jane = [m for m in sent if "jane-example" in m]
+    assert len(jane) == 1 and "commission « Services financiers »" in jane[0]
+    ops = [ln for ln in jane[0].splitlines() if ln.startswith(("▲", "▼"))]
+    assert ops and all("commission « Services financiers »" in ln for ln in ops)  # com-out (autre secteur) filtrée

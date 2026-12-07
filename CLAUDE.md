@@ -97,6 +97,14 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   ES, IT…, hors fonds/ETF repérés par le nom) = éligible **à titre indicatif** ; exceptions dans `pea_exceptions.yaml`
   (`include` / `exclude` par ISIN). `pea_eligible` sur positions, opérations et `/securities/{symbol}` : **Pro seulement**
   (`None` pour le gratuit). UI : `<PeaBadge>` « PEA* » + note « à vérifier auprès de votre courtier ».
+- **Commissions du Congrès** (`market/committees.py`, migration 012) : jeu public unitedstates/congress-legislators
+  (`unitedstates.github.io/congress-legislators/*.yaml`), élus du STOCK Act rapprochés par nom + État + chambre
+  (`photos.match_member`), commissions plénières seulement → `committees` + `person_committees` ; secteurs régulés et
+  libellés FR/EN dans `market/committee_sectors.yaml` (**valeurs à virgule entre guillemets**, sinon YAML coupe ; les
+  commissions générales — crédits, budget, règlement — n'ont aucun secteur). Job `committees_job` au démarrage puis toutes
+  les `COMMITTEES_EVERY_HOURS`=168, `python -m market committees`. API : `committees` sur `/persons/{slug}`,
+  `committee_fr/committee_en` sur les opérations BUY/SELL dont le secteur est régulé (`COMMITTEE_JOIN`) ; alertes
+  `only_committee`. UI : tags « Commissions » du profil, mention ⚖ « Commission » dans `<TxFlags>` (profil et fil).
 - **Montant estimé** : opération sans montant ni prix (Form 4 exercice/don/attribution, ventes sans prix) →
   quantité × cours de clôture du jour (`amount_est` + `est_currency` dans les listes d'opérations, affiché « ≈ » par
   `<Amount>`) ; le même repli est dans `TX_USD` (volumes, mensuel, secteurs, Insiders).
@@ -201,10 +209,11 @@ Migrations appliquées :
 | 009_open_market | `is_planned`, `open_market` (calculée), alertes `only_open_market` |
 | 010_convergence | `convergence_scores`, alertes `min_convergence` |
 | 011_perf_3y | `person_stats.perf_3y` |
+| 012_committees | `committees`, `person_committees`, alertes `only_committee` |
 
-La prochaine migration est la 012.
+La prochaine migration est la 013.
 
-État des tests : 49 tests unitaires (collector + market) et 25 tests d'intégration, tous verts.
+État des tests : 50 tests unitaires (collector + market) et 26 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
 - vrai paiement : webhook du prestataire → `users.plan`, puis `BILLING_MODE` ≠ simulation ;

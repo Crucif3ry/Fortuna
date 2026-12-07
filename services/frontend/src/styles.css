@@ -558,3 +558,8 @@ th.num .tw { justify-items: end; }
 .copy-form label.check { display: inline-flex; align-items: center; gap: 8px; padding-bottom: 9px; }
 .basket .tw-block { justify-items: start; }
 .order-cell { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+
+/* Commissions du Congrès */
+.profile-committees { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.tag-committee { color: var(--text-1); border-color: var(--border-strong); }
+.committee-flag { color: var(--gold-text); border-color: color-mix(in srgb, var(--gold-2) 45%, var(--border)); }

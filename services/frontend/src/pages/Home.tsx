@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api, type Country, type Favorite, type FeedItem, type Overview, type PersonSummary } from "../api";
 import { Flag } from "../components/Flag";
 import { SearchBox } from "../components/SearchBox";
-import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Loading, Pager, PersonCell, Segmented, TxBadge, Both, Tw } from "../components/ui";
+import { Amount, Avatar, Both, Card, CategoryTag, CountryTag, Empty, Loading, Pager, PersonCell, Segmented, Tw, TxBadge, TxFlags } from "../components/ui";
 import { COUNTRIES, countryLabel, fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { orgLabel, roleLabel } from "../i18n";
 import { useSession } from "../session";
@@ -284,6 +284,7 @@ export function Home() {
                   <div className="feed-body">
                     <div className="feed-top">
                       <TxBadge type={f.tx_type} />
+                      <TxFlags t={f} />
                       {f.market_symbol ? (
                         <Link to={`/action/${encodeURIComponent(f.market_symbol)}`} className="ticker">
                           {f.ticker}

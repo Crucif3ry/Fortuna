@@ -149,7 +149,7 @@ export function ExportMenu({ slug }: { slug: string }) {
   );
 }
 
-const EMPTY_ALERT: AlertConfig = { by_email: true, discord_webhook: "", sms_number: "", only_buys: false, only_open_market: false, min_convergence: 0 };
+const EMPTY_ALERT: AlertConfig = { by_email: true, discord_webhook: "", sms_number: "", only_buys: false, only_open_market: false, min_convergence: 0, only_committee: false };
 
 /** Alerte temps réel par personnalité (Pro) : e-mail, webhook Discord (avec test), SMS. */
 export function AlertButton({ slug, name }: { slug: string; name: string }) {
@@ -176,6 +176,7 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
             only_buys: a.only_buys,
             only_open_market: a.only_open_market,
             min_convergence: a.min_convergence,
+            only_committee: a.only_committee,
           });
       })
       .catch(() => undefined);
@@ -260,6 +261,10 @@ export function AlertButton({ slug, name }: { slug: string; name: string }) {
                   onChange={(e) => setCfg({ ...cfg, only_open_market: e.target.checked })}
                 />
                 {t("alerts.onlyOpenMarket")}
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={cfg.only_committee} onChange={(e) => setCfg({ ...cfg, only_committee: e.target.checked })} />
+                {t("alerts.onlyCommittee")}
               </label>
               <label>
                 {t("alerts.minConvergence")}

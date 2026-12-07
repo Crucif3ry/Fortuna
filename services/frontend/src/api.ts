@@ -49,8 +49,20 @@ export interface SourceInfo {
   last: string | null;
 }
 
+export interface Committee {
+  id: string;
+  chamber: string;
+  name: string;
+  label_fr: string;
+  label_en: string;
+  /** secteurs (libellés français de sectors.py) sous la juridiction de la commission */
+  sectors: string[];
+  role: string | null;
+}
+
 export interface PersonDetail extends PersonSummary {
   sources: SourceInfo[];
+  committees: Committee[];
 }
 
 export interface Position {
@@ -104,6 +116,9 @@ export interface SectorRow {
 }
 
 export interface Transaction {
+  /** commission de l'élu qui régule le secteur du titre (badge « Commission »), sinon null */
+  committee_fr?: string | null;
+  committee_en?: string | null;
   id: number;
   tx_date: string;
   filed_date: string | null;
@@ -189,6 +204,8 @@ export interface Holder {
 }
 
 export interface FeedItem {
+  committee_fr?: string | null;
+  committee_en?: string | null;
   tx_date: string;
   tx_type: TxType;
   amount: number | null;
@@ -376,6 +393,7 @@ export interface AlertConfig {
   only_buys: boolean;
   only_open_market: boolean;
   min_convergence: number;
+  only_committee: boolean;
 }
 
 export interface AlertRow extends AlertConfig {

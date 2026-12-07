@@ -216,7 +216,8 @@ flowchart LR
 |---|---|---|
 | `pipeline` | cron (`PRICES_CRON`, 22 h 30 UTC en semaine) + dès qu'un collecteur insère (`WATCH_MINUTES`) | recalcul ciblé des personnes touchées, change, enrichissement court (`ENRICH_FIRST_MINUTES`), cours des titres jamais cotés, recalcul ciblé ; puis enrichissement complet, cours (`PRICE_WORKERS` en parallèle), calcul complet, rattrapage 5 ans, indices |
 | `photos_job` | démarrage puis `PHOTOS_EVERY_MINUTES` (30) | portraits officiels / Wikidata → vignette 320 px dans `person_photos`, servie par `/api/persons/{slug}/photo` (le navigateur ne contacte jamais l'hôte d'origine) ; sans portrait : initiales. Ordre : profils suivis, élus, poids ; candidats Wikidata chargés par lots de 50 ; pause croissante sur 429 (`PHOTOS_MAX_PAUSE_SECONDS`) ; portraits mis en cache par paquets de 10 au fil de l'eau |
-| `alerts.dispatch` | `ALERTS_EVERY_MINUTES` (5) | nouvelles opérations des personnes suivies → e-mail (SMTP), webhook Discord (hôte discord.com uniquement), SMS (Twilio) ; journal `alert_deliveries` |
+| `alerts.dispatch` | `ALERTS_EVERY_MINUTES` (5) | nouvelles opérations des personnes suivies → e-mail (SMTP), webhook Discord (hôte discord.com uniquement), SMS (Twilio) ; filtres achats, marché libre, convergence, secteur de commission ; journal `alert_deliveries` |
+| `committees_job` | démarrage puis `COMMITTEES_EVERY_HOURS` (168) | commissions du Congrès (congress-legislators) → `committees`, `person_committees` ; secteurs régulés d'après `market/committee_sectors.yaml` (badge « Commission » sur les opérations d'un élu dans un de ces secteurs) |
 
 ## 7. Sécurité, en bref
 

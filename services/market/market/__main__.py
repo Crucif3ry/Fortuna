@@ -4,6 +4,7 @@
   python -m market analytics  # recalcul des portefeuilles seulement
   python -m market schedule   # planificateur (mode conteneur)
   python -m market photos DIR # importe des photos fournies à la main (DIR/<slug>.jpg)
+  python -m market committees # commissions parlementaires des élus américains
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from fortuna_common.http import RateLimitedClient
 from fortuna_common.logs import setup_logging
 from fortuna_common.migrate import wait_for_db
 
-from . import alerts, convergence, jobs, photos
+from . import alerts, committees, convergence, jobs, photos
 
 log = logging.getLogger("market")
 _running = threading.Lock()
@@ -116,6 +117,23 @@ def photos_job() -> None:
         _photos_lock.release()
 
 
+_committees_lock = threading.Lock()
+
+
+def committees_job() -> None:
+    """Commissions du Congrès (congress-legislators) : au démarrage puis chaque semaine, à part du pipeline."""
+    if not _committees_lock.acquire(blocking=False):
+        return
+    http = RateLimitedClient()
+    try:
+        committees.refresh(http)
+    except Exception:  # noqa: BLE001
+        log.exception("Commissions en erreur")
+    finally:
+        http.close()
+        _committees_lock.release()
+
+
 def on_new_data() -> None:
     if jobs.ingest_changed_since_last_compute():
         log.info("Nouvelles déclarations détectées : recalcul")
@@ -125,7 +143,7 @@ def on_new_data() -> None:
 def main() -> None:
     setup_logging()
     ap = argparse.ArgumentParser(prog="market")
-    ap.add_argument("cmd", choices=["pipeline", "analytics", "schedule", "photos", "curate"])
+    ap.add_argument("cmd", choices=["pipeline", "analytics", "schedule", "photos", "curate", "committees"])
     ap.add_argument("folder", nargs="?", help="dossier de photos <slug>.jpg (commande photos)")
     args = ap.parse_args()
     wait_for_db()
@@ -140,11 +158,14 @@ def main() -> None:
         jobs.compute_all()
     elif args.cmd == "curate":
         jobs.curate_all()
+    elif args.cmd == "committees":
+        committees_job()
     else:
         s = BlockingScheduler(timezone="UTC")
         if os.environ.get("RUN_ON_START", "true").lower() == "true":
             threading.Thread(target=photos_job, daemon=True).start()
             threading.Thread(target=benchmarks_job, daemon=True).start()
+            threading.Thread(target=committees_job, daemon=True).start()
             pipeline()
         s.add_job(pipeline, CronTrigger.from_crontab(os.environ.get("PRICES_CRON", "30 22 * * 1-5"), timezone="UTC"),
                   max_instances=1, coalesce=True, id="pipeline")
@@ -153,6 +174,8 @@ def main() -> None:
         s.add_job(photos_job, IntervalTrigger(minutes=int(os.environ.get("PHOTOS_EVERY_MINUTES", "30"))),
                   max_instances=1, coalesce=True, id="photos")
         s.add_job(benchmarks_job, IntervalTrigger(hours=6), max_instances=1, coalesce=True, id="benchmarks")
+        s.add_job(committees_job, IntervalTrigger(hours=int(os.environ.get("COMMITTEES_EVERY_HOURS", "168"))),
+                  max_instances=1, coalesce=True, id="committees")
         s.add_job(alerts.dispatch, IntervalTrigger(minutes=int(os.environ.get("ALERTS_EVERY_MINUTES", "5"))),
                   max_instances=1, coalesce=True, id="alerts")
         log.info("Service market planifié")

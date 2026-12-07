@@ -67,21 +67,27 @@ export function TxBadge({ type }: { type: TxType }) {
 }
 
 /** Mentions sous le type d'opération : plan de cession programmé (10b5-1), rémunération (attribution, exercice). */
-export function TxFlags({ t }: { t: { tx_type: TxType; is_planned?: boolean } }) {
-  const { t: tr } = useSession();
-  if (t.is_planned)
-    return (
-      <span className="tx-flag" title={tr("tx.plannedHelp")}>
-        <Tw k="tx.planned" />
-      </span>
-    );
-  if (t.tx_type === "GRANT" || t.tx_type === "EXERCISE")
-    return (
-      <span className="tx-flag" title={tr("tx.compensationHelp")}>
-        <Tw k="tx.compensation" />
-      </span>
-    );
-  return null;
+export function TxFlags({ t }: { t: { tx_type: TxType; is_planned?: boolean; committee_fr?: string | null; committee_en?: string | null } }) {
+  const { t: tr, lang } = useSession();
+  const committee = lang === "fr" ? t.committee_fr : t.committee_en;
+  return (
+    <>
+      {t.is_planned ? (
+        <span className="tx-flag" title={tr("tx.plannedHelp")}>
+          <Tw k="tx.planned" />
+        </span>
+      ) : t.tx_type === "GRANT" || t.tx_type === "EXERCISE" ? (
+        <span className="tx-flag" title={tr("tx.compensationHelp")}>
+          <Tw k="tx.compensation" />
+        </span>
+      ) : null}
+      {committee && (
+        <span className="tx-flag committee-flag" title={tr("committee.help", { c: committee })}>
+          <span aria-hidden="true">⚖</span> <Tw k="committee.flag" />
+        </span>
+      )}
+    </>
+  );
 }
 
 /** « PEA* » : action européenne a priori éligible au PEA (indicatif, à vérifier auprès du courtier). */

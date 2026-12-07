@@ -12,7 +12,7 @@ import {
 } from "../api";
 import { ActivityChart, FlowBars, PerformanceChart, PortfolioPie, SectorBars } from "../components/charts";
 import { AlertButton, ExportMenu, LockedRows, ProBadge } from "../components/pro";
-import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, PeaBadge, TxBadge, TxFlags, Tw } from "../components/ui";
+import { Amount, Both, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, PeaBadge, TxBadge, TxFlags, Tw } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { orgLabel, roleLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
@@ -97,8 +97,8 @@ export function PersonPage() {
       tone={perfClass(person.perf_1y)}
       sub={
         <>
-          {t("period.1m")} <span className={perfClass(person.perf_1m)}>{fmtPct(lang, person.perf_1m)}</span> · {t("period.3y")}{" "}
-          <span className={perfClass(person.perf_3y)}>{fmtPct(lang, person.perf_3y)}</span> · {t("period.5y")}{" "}
+          {t("period.short3y")}{" "}
+          <span className={perfClass(person.perf_3y)}>{fmtPct(lang, person.perf_3y)}</span> · {t("period.short5y")}{" "}
           <span className={perfClass(person.perf_5y)}>{fmtPct(lang, person.perf_5y)}</span>
         </>
       }
@@ -141,6 +141,23 @@ export function PersonPage() {
             {person.organization && <span className="muted">· {orgLabel(lang, person.organization)}</span>}
             {person.party && <span className="muted">· {person.party}</span>}
           </div>
+          {person.committees?.length > 0 && (
+            <div className="profile-committees">
+              <span className="muted small">
+                <Tw k="committee.title" />
+              </span>
+              {person.committees.map((c) => (
+                <span
+                  key={c.id}
+                  className={`tag ${c.sectors.length ? "tag-committee" : ""}`}
+                  title={[c.name, c.role, c.sectors.length ? t("committee.sectors", { s: c.sectors.map((x) => sectorLabel(lang, x)).join(", ") }) : null].filter(Boolean).join(" · ")}
+                >
+                  {c.sectors.length > 0 && <span aria-hidden="true">⚖ </span>}
+                  <Both render={(l) => (l === "fr" ? c.label_fr : c.label_en)} />
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         <div className="profile-actions">
           <AlertButton slug={person.slug} name={person.full_name} />

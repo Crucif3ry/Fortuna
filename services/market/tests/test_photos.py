@@ -119,3 +119,45 @@ def test_backoff_doubles_and_caps():
     b.ok()
     b.wait(None)
     assert pauses[-1] == 30
+
+
+def test_committees_parsing_and_matching():
+    """Commissions du Congrès : élus en exercice, commissions plénières seulement, secteurs du mapping."""
+    import yaml
+
+    from market.committees import parse_committees, parse_legislators, parse_membership, sector_map
+    from market.photos import match_member
+
+    legislators = yaml.safe_load("""
+- id: {bioguide: P000197}
+  name: {first: Nancy, last: Pelosi}
+  terms: [{type: rep, state: CA, district: 11}]
+- id: {bioguide: T000001}
+  name: {first: Tommy, last: Tuberville}
+  terms: [{type: rep, state: AL}, {type: sen, state: AL}]
+""")
+    committees = yaml.safe_load("""
+- {type: senate, name: Senate Committee on Armed Services, thomas_id: SSAS}
+- {type: house, name: House Committee on Financial Services, thomas_id: HSBA}
+""")
+    membership = yaml.safe_load("""
+SSAS: [{name: Tommy Tuberville, bioguide: T000001, rank: 4}]
+SSAS13: [{name: Tommy Tuberville, bioguide: T000001, rank: 1, title: Chair}]
+HSBA: [{name: Nancy Pelosi, bioguide: P000197, rank: 9, title: Ranking Member}]
+""")
+    members = parse_legislators(legislators)
+    assert {m["chamber"] for m in members} == {"house", "senate"}
+    assert match_member("Tommy Tuberville", None, "senate", members) == "T000001"
+    assert match_member("Nancy Pelosi", "CA", "house", members) == "P000197"
+    cs = {c["id"]: c for c in parse_committees(committees)}
+    assert cs["SSAS"]["sectors"] == ["Industrie"] and cs["SSAS"]["label_fr"] == "Défense"
+    ms = parse_membership(membership)
+    assert [m["committee"] for m in ms["T000001"]] == ["SSAS"]  # sous-commission SSAS13 ignorée
+    assert ms["P000197"][0]["role"] == "Ranking Member"
+    # tous les secteurs du mapping existent dans fortuna_common/sectors.py
+    from fortuna_common import sectors
+
+    known = set(open(sectors.__file__, encoding="utf-8").read().split('"'))
+    assert all(s in known for c in sector_map().values() for s in c["sectors"])
+    # libellés à virgule quotés : chaque entrée a exactement fr / en / sectors
+    assert all(set(c) == {"fr", "en", "sectors"} for c in sector_map().values())
