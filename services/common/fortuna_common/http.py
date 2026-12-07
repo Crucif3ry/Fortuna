@@ -39,13 +39,16 @@ class RateLimitedClient:
         )
 
     def _throttle(self, url: str) -> None:
+        """Réserve le prochain créneau de l'hôte sous verrou puis attend hors verrou : plusieurs fils (cours
+        téléchargés en parallèle) respectent le débit par hôte sans se bloquer sur les autres hôtes."""
         host = urlparse(url).hostname or ""
         rate = self.rates.get(host, 5.0)
         with self._lock:
-            wait = self._last.get(host, 0) + 1.0 / rate - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            self._last[host] = time.monotonic()
+            now = time.monotonic()
+            slot = max(now, self._last.get(host, 0) + 1.0 / rate)
+            self._last[host] = slot
+        if slot > now:
+            time.sleep(slot - now)
 
     def request(self, method: str, url: str, retries: int = 3, **kw) -> httpx.Response:
         for attempt in range(retries + 1):

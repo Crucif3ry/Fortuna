@@ -26,30 +26,47 @@ log = logging.getLogger("market")
 _running = threading.Lock()
 
 
-def _compute() -> None:
+def _compute(person_ids: list[int] | None = None) -> None:
     try:
-        jobs.compute_all()
+        jobs.compute_all(person_ids)
     except Exception:  # noqa: BLE001 — les étapes suivantes (indices, photos) restent utiles
         log.exception("Calcul en erreur")
 
 
+def _step(fn, *args, **kw) -> None:
+    try:
+        fn(*args, **kw)
+    except Exception:  # noqa: BLE001 — une source de marché indisponible ne bloque pas le calcul
+        log.exception("Étape %s en erreur", fn.__name__)
+
+
 def pipeline() -> None:
+    """Ordre pensé pour que les portefeuilles d'une collecte fraîche soient valorisés en quelques minutes :
+      1. recalcul ciblé immédiat des personnes touchées (cours déjà connus) ;
+      2. change, premier passage d'enrichissement court (gros titres d'abord), cours des titres jamais cotés,
+         puis nouveau recalcul ciblé ;
+      3. enrichissement complet, cours de tous les titres, recalcul complet ;
+      4. curation, rattrapage de l'historique 5 ans, recalcul."""
     if not _running.acquire(blocking=False):
         log.info("Calcul déjà en cours, ignoré")
         return
     http = RateLimitedClient()
     try:
-        for step in (jobs.refresh_fx, jobs.enrich, jobs.refresh_prices):
-            try:
-                step(http)
-            except Exception:  # noqa: BLE001 — une source de marché indisponible ne bloque pas le calcul
-                log.exception("Étape %s en erreur", step.__name__)
+        changed = jobs.persons_changed_since_last_compute()
+        if changed:
+            _compute(changed)
+        _step(jobs.refresh_fx, http)
+        first = float(os.environ.get("ENRICH_FIRST_MINUTES", "5"))
+        _step(jobs.enrich, http, budget_minutes=first)
+        _step(jobs.refresh_prices, http, only_new=True)
+        if changed:
+            _compute(changed)
+        rest = max(float(os.environ.get("ENRICH_MAX_MINUTES", "30")) - first, 0)
+        _step(jobs.enrich, http, budget_minutes=rest)
+        _step(jobs.refresh_prices, http)
         # calcul dès que les cours récents sont là : valorisations visibles sans attendre le rattrapage 5 ans
         _compute()
-        try:
-            jobs.curate_spain()
-        except Exception:  # noqa: BLE001
-            log.exception("Curation Espagne en erreur")
+        _step(jobs.curate_spain)
         try:
             if jobs.backfill_prices(http):
                 _compute()  # performance 1 an / 5 ans avec l'historique rattrapé

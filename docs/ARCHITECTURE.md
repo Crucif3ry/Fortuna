@@ -185,8 +185,8 @@ flowchart LR
 
 | Tâche | Fréquence | Effet |
 |---|---|---|
-| `pipeline` | cron (`PRICES_CRON`, 22 h 30 UTC en semaine) + dès qu'un collecteur insère (`WATCH_MINUTES`) | change, enrichissement, cours, rattrapage 5 ans, calcul, indices |
-| `photos_job` | démarrage puis `PHOTOS_EVERY_MINUTES` (30) | portraits officiels / Wikidata → vignette 320 px dans `person_photos`, servie par `/api/persons/{slug}/photo` (le navigateur ne contacte jamais l'hôte d'origine) ; sans portrait : initiales |
+| `pipeline` | cron (`PRICES_CRON`, 22 h 30 UTC en semaine) + dès qu'un collecteur insère (`WATCH_MINUTES`) | recalcul ciblé des personnes touchées, change, enrichissement court (`ENRICH_FIRST_MINUTES`), cours des titres jamais cotés, recalcul ciblé ; puis enrichissement complet, cours (`PRICE_WORKERS` en parallèle), calcul complet, rattrapage 5 ans, indices |
+| `photos_job` | démarrage puis `PHOTOS_EVERY_MINUTES` (30) | portraits officiels / Wikidata → vignette 320 px dans `person_photos`, servie par `/api/persons/{slug}/photo` (le navigateur ne contacte jamais l'hôte d'origine) ; sans portrait : initiales. Ordre : profils suivis, élus, poids ; candidats Wikidata chargés par lots de 50 ; pause croissante sur 429 (`PHOTOS_MAX_PAUSE_SECONDS`) ; portraits mis en cache par paquets de 10 au fil de l'eau |
 | `alerts.dispatch` | `ALERTS_EVERY_MINUTES` (5) | nouvelles opérations des personnes suivies → e-mail (SMTP), webhook Discord (hôte discord.com uniquement), SMS (Twilio) ; journal `alert_deliveries` |
 
 ## 7. Sécurité, en bref

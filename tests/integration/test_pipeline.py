@@ -636,3 +636,29 @@ def test_curate_spain(pipeline):
     with transaction() as c:
         left = {r[0] for r in c.execute(text("SELECT slug FROM persons WHERE country='ES'"))}
     assert left == {"es-presidenta", "es-consejero"}
+
+
+def test_targeted_recompute_after_ingest(pipeline):
+    """Après une collecte, seules les personnes touchées sont recalculées tout de suite (sans attendre les cours)."""
+    from fortuna_common.db import transaction
+    from market import jobs
+    from sqlalchemy import text
+
+    jobs.compute_all()
+    assert jobs.persons_changed_since_last_compute() == []
+    with transaction() as c:
+        pid = c.execute(text("""INSERT INTO persons (slug, full_name, category, country)
+                                VALUES ('nouvel-elu', 'Nouvel Élu', 'politician', 'US') RETURNING id""")).scalar_one()
+        sid = c.execute(text("SELECT id FROM securities WHERE market_symbol='AAPL'")).scalar_one()
+        c.execute(text("""INSERT INTO transactions (person_id, security_id, source, source_ref, tx_date, tx_type,
+                                                    asset_description, amount, currency)
+                          VALUES (:p, :s, 'us_house', 'ciblé-1', current_date - 20, 'BUY', 'Apple', 32500, 'USD')"""),
+                  {"p": pid, "s": sid})
+    assert jobs.persons_changed_since_last_compute() == [pid]
+    assert jobs.compute_all([pid]) == 1
+    with transaction() as c:
+        n_buys = c.execute(text("SELECT n_buys FROM person_stats WHERE person_id=:p"), {"p": pid}).scalar()
+    assert n_buys == 1
+    assert jobs.persons_changed_since_last_compute() == [pid]  # le calcul complet reste à faire
+    jobs.compute_all()
+    assert jobs.persons_changed_since_last_compute() == []

@@ -44,7 +44,12 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
    et ISIN→ticker local (OpenFIGI, code de place par pays `jobs.EXCH`), rapprochement **par nom** des
    déclarations sans identifiant (OGE, registre britannique) avec l'index des tickers SEC (`normalize_issuer`,
    exact et non ambigu uniquement), secteur (SIC SEC → `fortuna_common/sectors.py`), cours/splits/devise
-   (Yahoo, secours Stooq), puis calcul, puis photos (`market/photos.py`).
+   (Yahoo, secours Stooq), puis calcul, puis photos (`market/photos.py`). Après une collecte : **recalcul ciblé**
+   immédiat des personnes touchées (`persons_changed_since_last_compute`, `compute_all(ids)`), enrichissement court
+   (`ENRICH_FIRST_MINUTES`) + cours des titres jamais cotés (`refresh_prices(only_new=True)`), nouveau recalcul ciblé,
+   puis le passage complet. Cours téléchargés en parallèle (`jobs._parallel`, `PRICE_WORKERS`=4) ; le débit par hôte
+   reste garanti par `RateLimitedClient` (créneau réservé sous verrou, attente hors verrou). Écritures groupées
+   (executemany) et cours chargés par `array_agg` : calcul ~3x plus rapide.
 3. `market/analytics.py` (fonctions pures) → `positions` + `person_stats` (valorisation, performance ET flux :
    `n_buys`, `n_sells`, `buy_volume_usd`, `sell_volume_usd`, `profile_kind` = portfolio | activity | empty).
    Tout est converti en **USD** ; le frontend convertit dans la devise de l'utilisateur via `/api/fx`
@@ -167,7 +172,7 @@ Migrations appliquées :
 
 La prochaine migration est la 009.
 
-État des tests : 38 tests unitaires (collector + market) et 19 tests d'intégration, tous verts.
+État des tests : 43 tests unitaires (collector + market) et 20 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
 - vrai paiement : webhook du prestataire → `users.plan`, puis `BILLING_MODE` ≠ simulation ;
@@ -274,7 +279,8 @@ pytest tests/integration/test_pipeline.py::test_<nom> -x   # nécessite postgres
 - Certains déposants 13F déclarent encore en milliers après 2023 : corrigé par le prix implicite médian.
 - Ne pas usurper un User-Agent de navigateur pour contourner une limitation de débit.
 - Wikimedia (Wikidata/Commons) répond 429 depuis les IP de datacenter partagées : les photos se remplissent au
-  fil des passages (`PHOTOS_MAX_PER_RUN`), coupe-circuit sur 429.
+  fil des passages (`PHOTOS_MAX_PER_RUN`) : candidats chargés par lots de 50 (`search_photos`), pause croissante sur 429
+  avec Retry-After (`Backoff`, budget `PHOTOS_MAX_PAUSE_SECONDS`=900), profils suivis puis élus d'abord (`PRIORITY`).
 - OGE : beaucoup de 278-T ne sont pas téléchargeables (« Request this Document ») ; seuls les liens PDF directs
   sont traités. Les obligations municipales (majorité des lignes de Trump) n'ont pas de ticker.
 - `seed_demo.py` écrit des cours simulés : ne jamais le lancer sur une base réelle (ou `--purge` ensuite).

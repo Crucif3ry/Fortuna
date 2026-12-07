@@ -178,3 +178,47 @@ def test_trade_before_price_history_uses_first_known_price():
     b = book(prices={3: [(date(2021, 11, 18), 50.0), (date(2026, 12, 1), 100.0)]})
     (p,) = compute_positions([], txs, b)
     assert p.shares == pytest.approx(200.0) and p.value_usd == pytest.approx(20_000.0)
+
+
+def test_parallel_downloads_run_concurrently_and_stop_on_throttle():
+    import time as _t
+
+    from market.jobs import _parallel
+
+    stored = []
+
+    def slow(item, throttled):
+        _t.sleep(0.2)
+        return item * 2
+
+    t0 = _t.perf_counter()
+    assert _parallel(list(range(8)), slow, lambda i, r: stored.append(r), workers=4) == 8
+    assert _t.perf_counter() - t0 < 0.8 and stored == [0, 2, 4, 6, 8, 10, 12, 14]  # ordre conservé
+
+    def limited(item, throttled):
+        throttled.hit()
+        return None
+
+    assert _parallel(list(range(50)), limited, lambda i, r: None, workers=1) == 0
+
+
+def test_rate_limited_client_spaces_requests_across_threads():
+    import threading
+    import time as _t
+
+    from fortuna_common.http import RateLimitedClient
+
+    http = RateLimitedClient(rates={"example.org": 10.0})
+    stamps = []
+
+    def hit():
+        http._throttle("https://example.org/x")
+        stamps.append(_t.monotonic())
+
+    threads = [threading.Thread(target=hit) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    stamps.sort()
+    assert all(b - a >= 0.09 for a, b in zip(stamps, stamps[1:]))  # 10 req/s respectées

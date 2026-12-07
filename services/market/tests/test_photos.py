@@ -59,3 +59,63 @@ def test_thumbnail_is_square_jpeg():
     data, ctype = to_thumbnail(buf.getvalue())
     assert ctype == "image/jpeg" and Image.open(io.BytesIO(data)).size == (320, 320)
     assert to_thumbnail(b"not an image") is None
+
+
+class FakeWikidata:
+    """Réponses Wikidata simulées ; `throttle` = nombre de 429 à renvoyer avant de répondre."""
+
+    def __init__(self, throttle=0):
+        self.calls, self.throttle = [], throttle
+
+    def get(self, url, params=None, **kw):
+        import httpx
+
+        self.calls.append(params["action"])
+        if self.throttle:
+            self.throttle -= 1
+            return httpx.Response(429, headers={"Retry-After": "7"}, request=httpx.Request("GET", url))
+        if params["action"] == "wbsearchentities":
+            n = params["search"].split()[-1]
+            body = {"search": [{"id": f"Q{n}1"}, {"id": f"Q{n}2"}]}
+        else:
+            body = {"entities": {q: ent(q, p27="Q30", p18=f"{q}.jpg", desc="American politician")
+                                 for q in params["ids"].split("|") if q.endswith("1")}}
+        return httpx.Response(200, json=body, request=httpx.Request("GET", url))
+
+
+def test_search_photos_batches_entity_lookups():
+    from market.photos import Backoff, search_photos
+
+    people = [{"id": i, "full_name": f"Élu {i}", "category": "politician", "country": "US", "wikidata_id": None}
+              for i in range(1, 31)]
+    http, got = FakeWikidata(), {}
+    done, found = search_photos(http, people, Backoff(1, 10, sleep=lambda s: None),
+                                lambda p, r: got.__setitem__(p["id"], r))
+    assert (done, found) == (30, 30) and got[3] == ("Q31", "Q31.jpg")
+    # 30 recherches + 2 chargements groupés (au lieu de 30 + 30)
+    assert http.calls.count("wbsearchentities") == 30 and http.calls.count("wbgetentities") == 2
+
+
+def test_search_photos_retries_after_throttle_then_gives_up():
+    from market.photos import Backoff, search_photos
+
+    people = [{"id": 1, "full_name": "Élu 1", "category": "politician", "country": "US", "wikidata_id": None}]
+    pauses = []
+    done, _ = search_photos(FakeWikidata(throttle=1), people, Backoff(30, 100, sleep=pauses.append), lambda p, r: None)
+    assert done == 1 and pauses == [7]  # Retry-After respecté, même personne réessayée
+    pauses.clear()
+    done, _ = search_photos(FakeWikidata(throttle=99), people, Backoff(30, 100, sleep=pauses.append), lambda p, r: None)
+    assert done == 0 and sum(pauses) <= 100  # budget de pauses épuisé : reporté au passage suivant
+
+
+def test_backoff_doubles_and_caps():
+    from market.photos import Backoff
+
+    pauses = []
+    b = Backoff(30, 10_000, sleep=pauses.append)
+    for _ in range(6):
+        b.wait(None)
+    assert pauses == [30, 60, 120, 240, 480, 600]
+    b.ok()
+    b.wait(None)
+    assert pauses[-1] == 30

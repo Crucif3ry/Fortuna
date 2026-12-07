@@ -38,7 +38,9 @@ KNOWN = {"donald j. trump": "Q22686", "elon musk": "Q317521", "jeff bezos": "Q31
 
 
 class WikimediaThrottled(Exception):
-    pass
+    def __init__(self, retry_after: float | None = None):
+        super().__init__(retry_after)
+        self.retry_after = retry_after
 
 
 def commons_url(filename: str, width: int = 320) -> str:
@@ -77,30 +79,49 @@ def pick_entity(entities: list[dict], category: str, country: str) -> tuple[str,
 def _get(http: RateLimitedClient, params: dict) -> dict:
     r = http.get(WD_API, params={**params, "format": "json"}, retries=1)
     if r.status_code == 429:
-        raise WikimediaThrottled()
+        try:
+            after = float(r.headers.get("Retry-After", ""))
+        except ValueError:
+            after = None
+        raise WikimediaThrottled(after)
     r.raise_for_status()
     return r.json()
 
 
+def _entities(http: RateLimitedClient, ids: list[str]) -> dict[str, dict]:
+    """wbgetentities par lots de 50 identifiants (maximum de l'API) : une requête pour 50 candidats."""
+    out: dict[str, dict] = {}
+    uniq = list(dict.fromkeys(ids))
+    for i in range(0, len(uniq), 50):
+        out.update(_get(http, {"action": "wbgetentities", "ids": "|".join(uniq[i:i + 50]),
+                               "props": "claims|descriptions", "languages": "en|fr|de|es|it"}).get("entities", {}))
+    return out
+
+
+def _search(http: RateLimitedClient, name: str, country: str) -> list[str]:
+    lang = LANG.get(country, "en")
+    hits = _get(http, {"action": "wbsearchentities", "search": name, "language": lang, "uselang": lang,
+                       "type": "item", "limit": 7}).get("search", [])
+    return [h["id"] for h in hits]
+
+
+def resolve(person: dict, ids: list[str], ents: dict[str, dict]) -> tuple[str, str] | None:
+    """Choisit le portrait d'une personne parmi ses candidats déjà chargés (identifiant imposé ou recherche)."""
+    qid = person.get("wikidata_id") or KNOWN.get(person["full_name"].lower())
+    if qid:  # identifiant imposé : seule la présence d'un portrait compte
+        imgs = _claim_ids(ents[qid], "P18") if qid in ents else []
+        return (qid, imgs[0]) if imgs else None
+    return pick_entity([ents[i] for i in ids if i in ents], person["category"], person["country"])
+
+
 def find_photo(http: RateLimitedClient, name: str, category: str, country: str,
                qid: str | None = None) -> tuple[str, str] | None:
+    person = {"full_name": name, "category": category, "country": country, "wikidata_id": qid}
     qid = qid or KNOWN.get(name.lower())
-    if qid:
-        ids = [qid]
-    else:
-        lang = LANG.get(country, "en")
-        hits = _get(http, {"action": "wbsearchentities", "search": name, "language": lang, "uselang": lang,
-                           "type": "item", "limit": 7}).get("search", [])
-        ids = [h["id"] for h in hits]
+    ids = [qid] if qid else _search(http, name, country)
     if not ids:
         return None
-    ents = _get(http, {"action": "wbgetentities", "ids": "|".join(ids), "props": "claims|descriptions",
-                       "languages": "en|fr|de|es|it"}).get("entities", {})
-    entities = [ents[i] for i in ids if i in ents]
-    if qid:  # identifiant imposé : seule la présence d'un portrait compte
-        imgs = _claim_ids(entities[0], "P18") if entities else []
-        return (qid, imgs[0]) if imgs else None
-    return pick_entity(entities, category, country)
+    return resolve(person, ids, _entities(http, ids))
 
 
 MAX_DOWNLOAD = 8_000_000
@@ -221,13 +242,17 @@ def congress_photos(http: RateLimitedClient) -> int:
     return n
 
 
-def cache_photos(http: RateLimitedClient, limit: int = 300) -> int:
+def cache_photos(http: RateLimitedClient, limit: int = 300, person_ids: list[int] | None = None) -> int:
     """Télécharge une fois chaque photo (Wikimedia, Parlement britannique, HATVP) et la stocke en base :
-    l'API la sert ensuite elle-même (/api/persons/{slug}/photo), sans lien direct vers l'hôte d'origine."""
+    l'API la sert ensuite elle-même (/api/persons/{slug}/photo), sans lien direct vers l'hôte d'origine.
+    Profils prioritaires d'abord (voir `PRIORITY`) ; `person_ids` restreint aux personnes données."""
     with transaction() as c:
-        rows = fetch_all(c, """SELECT p.id, p.photo_url, p.photo_source FROM persons p LEFT JOIN person_photos ph ON ph.person_id = p.id
+        rows = fetch_all(c, f"""SELECT p.id, p.photo_url, p.photo_source FROM persons p
+                               LEFT JOIN person_photos ph ON ph.person_id = p.id
+                               LEFT JOIN person_stats s ON s.person_id = p.id
                                WHERE p.photo_url IS NOT NULL AND (ph.person_id IS NULL OR ph.source_url <> p.photo_url)
-                               LIMIT :l""", l=limit)
+                                 AND (CAST(:ids AS bigint[]) IS NULL OR p.id = ANY(CAST(:ids AS bigint[])))
+                               ORDER BY {PRIORITY} LIMIT :l""", l=limit, ids=person_ids)
     done = 0
     for r in rows:
         try:
@@ -261,6 +286,89 @@ def cache_photos(http: RateLimitedClient, limit: int = 300) -> int:
     return done
 
 
+# Ordre de traitement : profils suivis par les utilisateurs, puis élus, puis par poids (valeur + volume échangé).
+PRIORITY = """(SELECT count(*) FROM user_favorites f WHERE f.person_id = p.id) DESC, (p.category = 'politician') DESC,
+              COALESCE(s.total_value_usd, 0) + COALESCE(s.buy_volume_usd, 0) + COALESCE(s.sell_volume_usd, 0) DESC, p.id"""
+
+
+class Backoff:
+    """Pause croissante sur refus Wikimedia (HTTP 429) : Retry-After si fourni, sinon 30 s, 60 s, 120 s… (10 min max).
+    Le passage s'arrête quand le total des pauses dépasse `budget` secondes (reprise au passage suivant)."""
+
+    def __init__(self, base: float, budget: float, sleep=time.sleep):
+        self.base, self.budget, self.spent, self.n, self.sleep = base, budget, 0.0, 0, sleep
+
+    def wait(self, retry_after: float | None) -> bool:
+        self.n += 1
+        delay = min(retry_after if retry_after else self.base * 2 ** (self.n - 1), 600)
+        if self.spent + delay > self.budget:
+            return False
+        log.info("Wikimedia : pause de %ds (429)", delay)
+        self.sleep(delay)
+        self.spent += delay
+        return True
+
+    def ok(self) -> None:
+        self.n = 0
+
+
+def _throttled_call(backoff: Backoff, fn, *args):
+    """Appelle `fn` en réessayant après une pause sur 429 ; None si le budget de pauses est épuisé."""
+    while True:
+        try:
+            res = fn(*args)
+            backoff.ok()
+            return res
+        except WikimediaThrottled as e:
+            if not backoff.wait(e.retry_after):
+                return None
+
+
+def search_photos(http: RateLimitedClient, people: list[dict], backoff: Backoff, on_found) -> tuple[int, int]:
+    """Recherche groupée : une recherche par nom, puis les candidats de plusieurs personnes sont chargés en une seule
+    requête wbgetentities (50 identifiants). ~2x moins de requêtes Wikidata qu'une recherche + chargement par
+    personne. `on_found(person, (qid, file) | None)` est appelé dès qu'une personne est tranchée.
+    Renvoie (personnes traitées, portraits trouvés)."""
+    pending: list[tuple[dict, list[str]]] = []
+    done = found = 0
+
+    def flush() -> bool:
+        nonlocal done, found
+        if not pending:
+            return True
+        ids = [i for _, cand in pending for i in cand]
+        ents = _throttled_call(backoff, _entities, http, ids)
+        if ents is None:
+            return False
+        for person, cand in pending:
+            res = resolve(person, cand, ents)
+            found += bool(res)
+            done += 1
+            on_found(person, res)
+        pending.clear()
+        return True
+
+    for person in people:
+        qid = person.get("wikidata_id") or KNOWN.get(person["full_name"].lower())
+        if qid:
+            cand = [qid]
+        else:
+            cand = _throttled_call(backoff, _search, http, person["full_name"], person["country"])
+            if cand is None:
+                break
+        if not cand:
+            on_found(person, None)
+            done += 1
+            continue
+        pending.append((person, cand))
+        if sum(len(c) for _, c in pending) >= 43:  # lot suivant > 50 identifiants : on charge maintenant
+            if not flush():
+                break
+    else:
+        flush()
+    return done, found
+
+
 def refresh_photos(http: RateLimitedClient, limit: int | None = None) -> int:
     limit = limit or int(os.environ.get("PHOTOS_MAX_PER_RUN", "300"))
     fill_small_photos()
@@ -270,40 +378,39 @@ def refresh_photos(http: RateLimitedClient, limit: int | None = None) -> int:
         log.exception("Photos du Congrès en erreur")
     cache_photos(http)  # photos officielles déjà connues (UK, HATVP, Congrès) avant la recherche Wikidata
     with transaction() as c:
-        rows = fetch_all(c, """
+        rows = fetch_all(c, f"""
             SELECT p.id, p.full_name, p.category, p.country, p.wikidata_id FROM persons p
             LEFT JOIN person_stats s ON s.person_id = p.id
             WHERE p.photo_url IS NULL AND NOT p.is_entity
               AND (p.photo_checked_at IS NULL OR p.photo_checked_at < now() - interval '30 days')
-            ORDER BY (p.category = 'politician') DESC,
-                     COALESCE(s.total_value_usd, 0) + COALESCE(s.buy_volume_usd, 0) + COALESCE(s.sell_volume_usd, 0) DESC
+            ORDER BY {PRIORITY}
             LIMIT :l""", l=limit)
-    found = throttled = 0
-    pause = int(os.environ.get("PHOTOS_THROTTLE_PAUSE", "60"))
-    for r in rows:
-        try:
-            res = find_photo(http, r["full_name"], r["category"], r["country"], r["wikidata_id"])
-            throttled = 0
-        except WikimediaThrottled:
-            throttled += 1
-            if throttled > 5:
-                log.warning("Wikimedia limite nos requêtes (HTTP 429) : photos reportées au prochain passage")
-                break
-            log.info("Wikimedia : pause de %ds (429)", pause * throttled)
-            time.sleep(pause * throttled)
-            continue
-        except Exception:  # noqa: BLE001
-            log.exception("Photo de %s", r["full_name"])
-            res = None
+    backoff = Backoff(float(os.environ.get("PHOTOS_THROTTLE_PAUSE", "30")),
+                      float(os.environ.get("PHOTOS_MAX_PAUSE_SECONDS", "900")))
+    batch: list[int] = []
+
+    def on_found(person: dict, res: tuple[str, str] | None) -> None:
         with transaction() as c:
             if res:
-                found += 1
                 c.execute(text("""UPDATE persons SET wikidata_id=:q, photo_url=:u, photo_source='wikidata',
                                   photo_checked_at=now() WHERE id=:id"""),
-                          {"q": res[0], "u": commons_url(res[1]), "id": r["id"]})
+                          {"q": res[0], "u": commons_url(res[1]), "id": person["id"]})
+                batch.append(person["id"])
             else:
-                c.execute(text("UPDATE persons SET photo_checked_at=now() WHERE id=:id"), {"id": r["id"]})
-    log.info("Photos : %d trouvées sur %d personnes examinées", found, len(rows))
+                c.execute(text("UPDATE persons SET photo_checked_at=now() WHERE id=:id"), {"id": person["id"]})
+        if len(batch) >= 10:  # portraits visibles au fil de l'eau, sans attendre la fin du passage
+            cache_photos(http, person_ids=list(batch))
+            batch.clear()
+
+    try:
+        done, found = search_photos(http, rows, backoff, on_found)
+    finally:
+        if batch:
+            cache_photos(http, person_ids=batch)
+    if done < len(rows):
+        log.warning("Wikimedia limite nos requêtes (HTTP 429) : %d personnes reportées au prochain passage",
+                    len(rows) - done)
+    log.info("Photos : %d trouvées sur %d personnes examinées", found, done)
     cache_photos(http)
     return found
 
