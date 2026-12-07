@@ -5,7 +5,7 @@
 #     └── /auth -> auth     (FastAPI, comptes, JWT, réglages, favoris)
 #   collector-us   STOCK Act (House Clerk, Senate eFD) + OGE 278-T (Président, ministres)
 #   collector-sec  SEC EDGAR : 13F + Form 4
-#   collector-eu   HATVP (FR), Parlement britannique (GB), BaFin (DE), CNMV (ES) (+ AMF expérimental)
+#   collector-eu   HATVP + AMF (FR), Parlement britannique (GB), BaFin (DE), CNMV (ES)
 #   market         OpenFIGI, secteurs SEC, cours Yahoo/Stooq, change, calcul des portefeuilles
 #   migrate        applique db/migrations puis s'arrête
 #   postgres       base unique
@@ -137,10 +137,11 @@ services:
     restart: unless-stopped
     environment:
       <<: *python-env
-      SOURCES: ${EU_SOURCES:-fr_hatvp,uk_parliament,de_bafin,es_cnmv}
+      SOURCES: ${EU_SOURCES:-fr_hatvp,fr_amf,uk_parliament,de_bafin,es_cnmv}
       SCHEDULE_CRON: ${COLLECT_EU_CRON:-29 4 * * *}
       HATVP_MANDATES: ${HATVP_MANDATES:-depute,senateur,gouvernement,europe}
-      AMF_COMPANIES: ${AMF_COMPANIES:-LVMH,KERING,HERMES,L'OREAL,TOTALENERGIES}
+      AMF_INDEX: ${AMF_INDEX:-sbf120}                  # sbf120 | cac40 | all (émetteurs dont on télécharge les PDF)
+      AMF_DAYS: ${AMF_DAYS:-365}                       # historique au premier passage
       CNMV_LOOKBACK_DAYS: ${CNMV_LOOKBACK_DAYS:-90}
     depends_on:
       <<: *after-migrate

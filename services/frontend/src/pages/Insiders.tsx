@@ -7,6 +7,7 @@ import { Card, Empty, Loading, PersonCell, Segmented, Tw } from "../components/u
 import { COUNTRIES, countryLabel, fmtDate } from "../format";
 import { orgLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
+import { InsidersTabs } from "./Radar";
 
 type Days = "30" | "90" | "180";
 
@@ -39,6 +40,7 @@ export function InsidersPage() {
   if (!isPro)
     return (
       <div className="stack">
+        <InsidersTabs />
         <h1>{t("insiders.title")}</h1>
         <ProTeaser title={t("insiders.consensus")} text={t("insiders.teaser")} />
       </div>
@@ -46,6 +48,7 @@ export function InsidersPage() {
 
   return (
     <div className="stack">
+      <InsidersTabs />
       <header className="row-between wrap">
         <div>
           <h1>

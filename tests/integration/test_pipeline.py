@@ -942,7 +942,7 @@ def test_copy_portfolio(api, api_free):
     assert by[first["symbol"]]["order"] == "SELL"
     assert r2["total"] > 0 and r2["buy_amount"] <= r2["sell_amount"] + 1e-6
     baskets = {b["id"]: b for b in api.get("/copy/baskets").json()}
-    assert set(baskets) == {"us-senate", "us-house", "us-insiders", "eu-insiders", "convergence"}
+    assert set(baskets) == {"us-senate", "us-house", "us-insiders", "eu-insiders", "fr-cac40", "convergence"}
     for bid, b in baskets.items():
         res = api.post("/copy/simulate", json={"basket": bid, "capital": 5000, "currency": "USD"})
         assert res.status_code == 200, bid
@@ -1139,3 +1139,58 @@ def test_business_white_label_and_outbox(pipeline, monkeypatch):
     if digest_row:
         r = c.get(f"/admin/outbox/{digest_row['id']}/html", headers=admin)
         assert "sandbox" in r.headers["content-security-policy"] and "<html" in r.text
+
+
+def test_amf_connector_and_radar(pipeline, api, api_free, monkeypatch):
+    """AMF : listing BDIF mois par mois, seuls les émetteurs du SBF 120 sont téléchargés ; holding rattachée au
+    dirigeant ; attribution gratuite hors marché libre ; radar CAC 40 / SBF 120 (Pro) et panier « Insiders CAC 40 »."""
+    from collector.connectors.fr_amf import FrAmfConnector
+    from fortuna_common.db import fetch_all, transaction
+
+    fixtures = Path(__file__).resolve().parents[2] / "services" / "collector" / "tests" / "fixtures"
+
+    def pdf(name):
+        return make_pdf((fixtures / name).read_text().replace("’", "'").splitlines())
+
+    def item(numero, issuer, path):
+        return {"numero": numero, "datePublication": "2026-06-12T10:00:00+02:00", "dateInformation": "2026-06-11T00:00:00",
+                "societes": [{"raisonSociale": issuer, "role": "SocieteConcernee"}],
+                "documents": [{"path": path, "accessible": True}]}
+
+    listing = {"total": 3, "result": [
+        item("2026DD1139963", "LOUIS HACHETTE GROUP S.A.", "2026/a/holding.pdf"),
+        item("2026DD1118841", "HERMES INTERNATIONAL", "2026/b/grant.pdf"),
+        item("2026DD1000001", "ABC ARBITRAGE", "2026/c/hors-indice.pdf"),   # hors SBF 120 : jamais téléchargé
+    ]}
+    http = FakeHttp([
+        ("GET", r"bdif\.amf-france\.org/back/api/v1/informations\?TypesInformation=DD", listing),
+        ("GET", r"documents/2026/a/holding\.pdf", pdf("amf_dd_holding.txt")),
+        ("GET", r"documents/2026/b/grant\.pdf", pdf("amf_dd_grant.txt")),
+    ])
+    monkeypatch.setenv("AMF_DAYS", "40")
+    assert FrAmfConnector(http).execute() == 3
+    assert not any("hors-indice" in c for c in http.calls)
+    assert FrAmfConnector(http).execute() == 0          # idempotent
+    with transaction() as c:
+        rows = fetch_all(c, """SELECT p.full_name, p.organization, t.tx_type, t.open_market, t.filed_date,
+                                      t.raw->>'linked' AS linked, t.raw->>'index' AS idx
+                               FROM transactions t JOIN persons p ON p.id = t.person_id
+                               WHERE t.source = 'fr_amf' ORDER BY t.source_ref""")
+    grant = [r for r in rows if r["tx_type"] == "GRANT"]
+    buys = [r for r in rows if r["tx_type"] == "BUY"]
+    assert len(grant) == 1 and not grant[0]["open_market"] and grant[0]["idx"] == "cac40"
+    assert len(buys) == 2 and all(r["open_market"] for r in buys)
+    assert buys[0]["full_name"] == "Paul Exemple" and buys[0]["linked"] == "HOLDING EXEMPLE N.V."
+    assert buys[0]["organization"] == "Louis Hachette Group" and str(buys[0]["filed_date"]) == "2026-06-12"
+
+    assert api_free.get("/insiders/radar").status_code == 402
+    sbf = api.get("/insiders/radar", params={"index": "sbf120", "days": 365}).json()
+    lh = next(g for g in sbf["issuers"] if g["company"] == "Louis Hachette Group")
+    assert lh["n_buys"] == 2 and lh["n_buyers"] == 1 and lh["index"] == "sbf120"
+    assert sbf["recent"][0]["linked"] == "HOLDING EXEMPLE N.V." and sbf["members"] > 100
+    cac = api.get("/insiders/radar", params={"index": "cac40", "days": 365}).json()
+    assert all(g["index"] == "cac40" for g in cac["issuers"])
+    assert "Louis Hachette Group" not in {g["company"] for g in cac["issuers"]}
+    everything = api.get("/insiders/radar", params={"index": "cac40", "days": 365, "real": "false"}).json()
+    assert everything["real"] is False
+    assert "fr-cac40" in {b["id"] for b in api.get("/copy/baskets").json()}

@@ -12,7 +12,7 @@ flowchart LR
         SEC["SEC EDGAR<br/>13F · Form 4"]
         STOCK["House Clerk · Senate eFD<br/>(STOCK Act)"]
         OGE["OGE 278-T<br/>(Président, ministres)"]
-        EU["HATVP · UK Parliament<br/>BaFin · CNMV"]
+        EU["HATVP · AMF · UK Parliament<br/>BaFin · CNMV"]
         MKT["OpenFIGI · BCE<br/>Yahoo / Stooq · Wikidata"]
     end
 
@@ -94,7 +94,7 @@ Version texte :
 | `auth` | `services/auth` | 8001 | inscription / connexion (argon2 + JWT HS256), réglages (devise, langue), suivis, plan Gratuit/Pro/Business + facturation Stripe (webhook), alertes, clés API |
 | `collector-us` | `services/collector` | — | `us_house`, `us_senate`, `us_oge` (STOCK Act, 278-T) |
 | `collector-sec` | `services/collector` | — | `sec_13f`, `sec_form4` (EDGAR, ≤ 10 req/s, User-Agent déclaré) |
-| `collector-eu` | `services/collector` | — | `fr_hatvp`, `uk_parliament`, `de_bafin`, `es_cnmv` |
+| `collector-eu` | `services/collector` | — | `fr_hatvp`, `fr_amf` (SBF 120), `uk_parliament`, `de_bafin`, `es_cnmv` |
 | `market` | `services/market` | — | ordonnanceur : change BCE, CUSIP/ISIN → ticker, secteurs, cours + rattrapage 5 ans, calcul, indices de référence, photos, envoi des alertes |
 | `migrate` | image market | — | applique `db/migrations/*.sql` (idempotents) puis s'arrête ; les autres services en dépendent |
 | `postgres` | postgres:16 | 5432 | unique point d'échange entre services |
@@ -169,7 +169,7 @@ flowchart TD
     FREE --> L["positions : 10 premières lignes,<br/>reste agrégé <code>locked_value_usd</code>"]
     FREE --> X["export.csv · performance 3 / 5 ans · insiders · convergence · copy<br/>→ HTTP 402 {code: pro_required}"]
     FREE --> N["pea_eligible = null, convergence = {locked}<br/>performance : 1 an brut, sans indice ni délai"]
-    PRO --> ALL["historique complet, toutes les lignes,<br/>export CSV, surperformance vs indice, Insiders,<br/>score de convergence, badge PEA*,<br/>courbes 1 / 3 / 5 ans sans délai ou ajustées,<br/>simulateur Copy-Portfolio"]
+    PRO --> ALL["historique complet, toutes les lignes,<br/>export CSV, surperformance vs indice, Insiders + radar CAC 40 / SBF 120,<br/>score de convergence, badge PEA*,<br/>courbes 1 / 3 / 5 ans sans délai ou ajustées,<br/>simulateur Copy-Portfolio"]
 ```
 
 Badge PEA\* : règle indicative sur le préfixe de l'ISIN (UE / EEE, fonds exclus), exceptions dans
@@ -179,6 +179,19 @@ Simulateur Copy-Portfolio (`POST /api/copy/simulate`, Pro, sans état) : pondér
 d'un panier (`GET /api/copy/baskets`), derniers cours convertis dans la devise demandée, puis
 `fortuna_common/copytrade.py::allocate` (actions entières, reliquat, rééquilibrage depuis la détention saisie). Rien
 n'est enregistré : l'utilisateur recopie les ordres chez son courtier.
+
+Radar France (`GET /api/insiders/radar`, Pro) : déclarations AMF des dirigeants et de leurs holdings, filtrées sur la
+composition indicative du CAC 40 / SBF 120 (`fortuna_common/fr_indices.yaml`), agrégées par émetteur en Python.
+
+```mermaid
+flowchart LR
+    L["BDIF : listing JSON par mois<br/>(DateDebut / DateFin, 100 par page)"] --> F{"raison sociale<br/>∈ SBF 120 ?"}
+    F -- "non" --> X["ignorée (PDF jamais téléchargé)"]
+    F -- "oui" --> P["PDF → parse_declaration_text<br/>(partie FR, holding liée, GRANT / EXERCISE)"]
+    P --> T["transactions fr_amf<br/>raw : issuer, index, linked, venue, off_market"]
+    T --> OM["open_market (015) :<br/>hors souscription, hors plateforme, actions seulement"]
+    OM --> R["/insiders/radar · /insiders · convergence · récap · panier fr-cac40"]
+```
 
 Côté `auth`, la même dépendance `require_pro` protège alertes et clés API. L'interface ne fait que refléter ces
 réponses (lignes floutées factices, `ProTeaser`) : aucune donnée Pro n'est envoyée à un visiteur gratuit.
@@ -202,7 +215,7 @@ flowchart LR
 - **Idempotence** : `ingested_documents` + `UNIQUE(source, source_ref[, line_no])` ; un document en erreur est marqué
   `error` sans bloquer la collecte.
 - **Calcul** (`market/analytics.py`) : photos de portefeuille (13F, HATVP, UK) ou rejeu des opérations au coût moyen
-  pondéré (STOCK Act, Form 4, BaFin, CNMV) ; tout converti en **USD**, la SPA convertit dans la devise de l'utilisateur
+  pondéré (STOCK Act, Form 4, AMF, BaFin, CNMV) ; tout converti en **USD**, la SPA convertit dans la devise de l'utilisateur
   (`/api/fx`).
 - **Performance par période** (`period_returns`) : portefeuille actuel, poids d'aujourd'hui, rendement de chaque ligne
   entre le cours d'il y a 1 mois / 1 an / 3 ans / 5 ans et le dernier cours ; non calculée si moins de 50 % de la valeur

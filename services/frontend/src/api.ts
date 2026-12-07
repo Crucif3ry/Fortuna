@@ -464,6 +464,58 @@ export interface Branding {
   plan: Plan;
 }
 
+export type RadarIndex = "cac40" | "sbf120";
+
+export interface RadarIssuer {
+  company: string;
+  index: RadarIndex;
+  ticker: string | null;
+  market_symbol: string | null;
+  sector: string;
+  buyers: string[];
+  n_buyers: number;
+  n_sellers: number;
+  n_buys: number;
+  n_sells: number;
+  buy_usd: number;
+  sell_usd: number;
+  net_usd: number;
+  holding_buy_usd: number;
+  last_buy: string | null;
+  consensus: boolean;
+}
+
+export interface RadarTrade {
+  tx_date: string;
+  filed_date: string | null;
+  tx_type: "BUY" | "SELL";
+  amount_usd: number | null;
+  shares: number | null;
+  price: number | null;
+  currency: string;
+  company: string;
+  index: RadarIndex;
+  linked: string | null;
+  venue: string | null;
+  ticker: string | null;
+  market_symbol: string | null;
+  slug: string;
+  full_name: string;
+  role: string | null;
+  is_entity: boolean;
+  photo_url: string | null;
+}
+
+export interface Radar {
+  index: RadarIndex;
+  days: number;
+  real: boolean;
+  members: number;
+  kpi: { n_issuers: number; n_buyers: number; buy_usd: number; sell_usd: number; holding_buy_usd: number; n_consensus: number };
+  issuers: RadarIssuer[];
+  recent: RadarTrade[];
+}
+
 export interface OutboxItem {
   id: number;
   channel: "email" | "sms" | "discord" | "telegram";
@@ -528,7 +580,7 @@ export function setToken(t: string | null) {
   authToken = t;
 }
 
-export type BasketId = "us-senate" | "us-house" | "us-insiders" | "eu-insiders" | "convergence";
+export type BasketId = "us-senate" | "us-house" | "us-insiders" | "eu-insiders" | "fr-cac40" | "convergence";
 
 export interface CopyBasket {
   id: BasketId;
@@ -657,6 +709,8 @@ export const api = {
     request<Performance>(`/api/persons/${encodeURIComponent(slug)}/performance${qs({ period, benchmark })}`),
   copyBaskets: () => request<CopyBasket[]>("/api/copy/baskets"),
   copySimulate: (b: CopyRequest) => request<CopyResult>("/api/copy/simulate", { method: "POST", body: JSON.stringify(b) }),
+  radar: (p: { index: RadarIndex; days: number; real: boolean }) =>
+    request<Radar>(`/api/insiders/radar${qs({ index: p.index, days: p.days, real: String(p.real) })}`),
   insiders: (p: { days?: number; country?: string; real?: boolean }) =>
     request<Insiders>(`/api/insiders${qs({ ...p, real: p.real === undefined ? undefined : String(p.real) })}`),
   convergence: (p: { min_score?: number; country?: string; limit?: number }) =>

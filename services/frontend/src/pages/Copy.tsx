@@ -7,13 +7,14 @@ import { fmtDate, fmtNumber } from "../format";
 import type { TKey } from "../i18n";
 import { useSession } from "../session";
 
-const BASKETS: BasketId[] = ["us-senate", "us-house", "us-insiders", "eu-insiders", "convergence"];
+const BASKETS: BasketId[] = ["us-senate", "us-house", "us-insiders", "eu-insiders", "fr-cac40", "convergence"];
 const CAPITALS = [1000, 5000, 10000, 50000];
 const BASKET_KEY = {
   "us-senate": "copy.basket.usSenate",
   "us-house": "copy.basket.usHouse",
   "us-insiders": "copy.basket.usInsiders",
   "eu-insiders": "copy.basket.euInsiders",
+  "fr-cac40": "copy.basket.frCac40",
   convergence: "copy.basket.convergence",
 } as const satisfies Record<BasketId, TKey>;
 const BASKET_HELP = {
@@ -21,6 +22,7 @@ const BASKET_HELP = {
   "us-house": "copy.basketHelp.usHouse",
   "us-insiders": "copy.basketHelp.usInsiders",
   "eu-insiders": "copy.basketHelp.euInsiders",
+  "fr-cac40": "copy.basketHelp.frCac40",
   convergence: "copy.basketHelp.convergence",
 } as const satisfies Record<BasketId, TKey>;
 

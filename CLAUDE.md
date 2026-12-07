@@ -22,7 +22,7 @@ api            services/api        FastAPI, lecture seule (profils, positions, s
 auth           services/auth       FastAPI, comptes (argon2 + JWT HS256), réglages, suivis, plan + facturation Stripe, alertes, clés API
 collector-us   services/collector  SOURCES=us_house,us_senate,us_oge   (STOCK Act, OGE 278-T : Président, ministres)
 collector-sec  services/collector  SOURCES=sec_13f,sec_form4            (SEC EDGAR)
-collector-eu   services/collector  SOURCES=fr_hatvp,uk_parliament,de_bafin,es_cnmv[,fr_amf]
+collector-eu   services/collector  SOURCES=fr_hatvp,fr_amf,uk_parliament,de_bafin,es_cnmv
 market         services/market     OpenFIGI (CUSIP/ISIN), secteurs SEC, cours Yahoo/Stooq, change BCE, splits,
                                    calcul, indices de référence, photos (job à part), envoi des alertes
 migrate        image market        applique db/migrations/*.sql puis s'arrête
@@ -81,7 +81,7 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   (« Valorisation estimée ») + flux dans la carte d'activité. Pipeline : calcul juste après les cours récents, puis
   rattrapage 5 ans et recalcul ; cours prioritaires pour les titres les plus déclarés.
 - **Achat réel** (009) : `transactions.open_market` est une colonne **calculée en base** (achat/vente au marché libre :
-  Form 4 codes P/S, BaFin/CNMV/AMF hors souscription, élus toujours) et exclut `is_planned` (plan 10b5-1 lu par
+  Form 4 codes P/S, BaFin/CNMV hors souscription, AMF hors souscription / hors plateforme / hors actions (015), élus toujours) et exclut `is_planned` (plan 10b5-1 lu par
   `sec_form4.planned_flags` : case `aff10b5One` + notes citant 10b5-1 ; case seule = tout le formulaire). Filtre
   `real` sur `/persons/{slug}/transactions` et `/transactions/recent` (`REAL_BUY` = achat au marché), `/insiders`
   (`real=true` par défaut), alertes `only_open_market`. UI : onglet « Achats réels », mentions `<TxFlags>` (« Plan 10b5-1 »,
@@ -133,6 +133,11 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   = vendu), devise de l'utilisateur ; source = portefeuille d'une personne ou panier `GET /copy/baskets` (`BASKETS` :
   top 5 sénateurs / représentants US, dirigeants US / européens qui achètent sur 90 j, convergence ≥ 5) ;
   `/insiders` (Form 4 / BaFin / CNMV / AMF par secteur + consensus = ≥ 2 dirigeants acheteurs sans vente nette),
+  **radar France** `GET /insiders/radar?index=cac40|sbf120&days=&real=` (page `/radar`, onglet de la vue Insiders) :
+  déclarations AMF agrégées par émetteur (acheteurs, achats, ventes, net, `holding_buy_usd` = achats via une holding /
+  un proche, `consensus` = ≥ 2 acheteurs et net positif), derniers achats avec « via … », bascule € / $ (= réglage de
+  devise global) ; composition **indicative** des indices dans `fortuna_common/fr_indices.yaml` (`fr_indices.classify`,
+  débuts de raison sociale en mots entiers, alias le plus long d'abord), panier du simulateur `fr-cac40` (« Insiders CAC 40 »),
   alertes `/auth/alerts` (e-mail Resend ou SMTP, webhook Discord restreint à discord.com + test, SMS Twilio ; envoi par
   `market/alerts.py` toutes les `ALERTS_EVERY_MINUTES`, plans pro et business) ; Pro : **3 webhooks Discord distincts**
   au plus (409 `webhook_limit`), Business illimité.
@@ -189,7 +194,7 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
 | SEC EDGAR 13F-HR | `sec_13f` | portefeuilles trimestriels | `<value>` en milliers avant le 2023-01-03 ; options/obligations exclues |
 | SEC EDGAR Form 4 | `sec_form4` | opérations d'initiés | XML brut = `primaryDocument` sans préfixe `xslF345X0n/` |
 | HATVP open data | `fr_hatvp` | participations financières (DI) | photos, pas de transactions ; rapprochement nom→ticker via `companies_eu.yaml` |
-| AMF BDIF | `fr_amf` | déclarations dirigeants | **expérimental, désactivé** ; URL de listing non documentée (`AMF_LIST_URL`) |
+| AMF BDIF | `fr_amf` | déclarations dirigeants (art. 19 MAR) | API JSON du site BDIF : `back/api/v1/informations?TypesInformation=DD&DateDebut=&DateFin=&From=&Size=100` (≤ 10 000 résultats par requête → découpage par mois), PDF `back/api/v1/documents/{path}` ; **émetteurs du SBF 120 seulement** (`AMF_INDEX`, filtre sur `societes[].raisonSociale` avant téléchargement), `AMF_DAYS`=365 au premier passage (~2 000 PDF/an, 2 req/s) ; partie française du PDF seule (copie anglaise coupée), dates « 02 décembre 2026 », ISIN d'en-tête, « X personne morale liée à Y, fonction » → personne = Y, `raw.linked` = X ; actions gratuites / de performance et case « liée à des options » → GRANT / EXERCISE ; déclaration rectificative (« annule et remplace ») → anciennes lignes supprimées ; `filed_date` = date de mise en ligne |
 | OGE (US) | `us_oge` | 278-T du Président, VP, ministres… | API JSON `extapps2.oge.gov/201/Presiden.nsf/API.xsp/v3/rest` + PDF ; **scans OCR** (Trump) : parseur tolérant (dates « 9/1812026 », « salo »), montants rattachés aux fourchettes officielles |
 | UK Parliament | `uk_parliament` | registre des intérêts (Shareholdings) | `interests-api.parliament.uk`, pages de **20 max** quel que soit `Take` ; photos officielles `members-api…/Thumbnail` |
 | BaFin (DE) | `de_bafin` | Directors' Dealings (art. 19 MAR) | export CSV par initiale d'émetteur (cookie de session), ~1 an d'historique ; prix moyen + volume agrégé ; **émetteurs DAX 40 seulement** (`BAFIN_DAX_ONLY`), puis `jobs.curate_germany` garde les `DE_MAX_PROFILES`=10 profils les plus marquants (profil écarté mémorisé `curated:<nom>` dans `ingested_documents` : seules ses opérations postérieures le font revenir) |
@@ -227,13 +232,18 @@ Livré, dans l'ordre des commits :
 5. **Performance 1 mois / 1 an / 5 ans** triable, montants estimés « ≈ », plan d'architecture (`docs/ARCHITECTURE.md`).
 6. **Identité visuelle** : logo « fortuna. », drapeaux SVG, traduction sans décalage, tarifs 5 €/mois ou 30 €/an.
 7. **Skills** `grill-me` et `grilling` (mattpocock/skills, MIT, copie à l'identique dans `.claude/skills/`).
-8. **Dernier lot** :
+8. **Lot précédent** :
    - courbe portefeuille vs indice (tâche indices dédiée + ETF de secours) ;
    - un abonné Pro ne repasse pas en gratuit ;
    - photo de profil utilisateur ;
    - vignettes 96 px + cache ;
    - valorisation des profils d'activité (Trump, Pelosi) ;
    - Espagne limitée à 20 profils IBEX 35.
+9. **v3** (branche `claude/fortuna-v3`, 11 lots) : photos et portefeuilles plus rapides ; 10 profils DAX 40 ; filtre
+   « achat réel » + plans 10b5-1 ; score de convergence ; badge PEA* ; performance 3 ans, S&P 500 / CAC 40 et mode
+   « ajusté au délai » ; simulateur Copy-Portfolio et paniers ; commissions du Congrès ; trois paliers Gratuit / Pro /
+   Business, Top 10 gratuit, Stripe prêt, clés `sk_live_` et quotas ; boîte d'envoi de démo, « Le Récap des Insiders »,
+   marque blanche Discord / Telegram et cartes PNG ; connecteur AMF réactivé (BDIF) et radar CAC 40 / SBF 120.
 
 Migrations appliquées :
 
@@ -253,15 +263,15 @@ Migrations appliquées :
 | 012_committees | `committees`, `person_committees`, alertes `only_committee` |
 | 013_tiers_billing | palier `business`, colonnes Stripe, `billing_events`, `persons.free_pinned`, `api_usage(_minute)` |
 | 014_outbox_digest_whitelabel | `outbox`, `digest_subscribers`, `digest_issues`, `user_branding`, alertes `by_telegram` |
+| 015_amf_radar | `open_market` AMF hors plateforme et hors actions exclus, index émetteur AMF |
 
-La prochaine migration est la 015.
+La prochaine migration est la 016.
 
-État des tests : 59 tests unitaires (collector + market) et 30 tests d'intégration, tous verts.
+État des tests : 63 tests unitaires (collector + market) et 31 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
 - vrai paiement : Stripe est prêt, il reste à créer les produits / prix et à renseigner les clés (`BILLING_MODE=stripe`) ;
 - fournisseur de cours compatible datacenter ;
-- AMF BDIF : toujours désactivé, faute d'URL de listing documentée ;
 - Canada / Italie : élus non couverts (pas de source gratuite).
 
 ## Façon de travailler sur ce dépôt
@@ -385,10 +395,13 @@ pytest tests/integration/test_pipeline.py::test_<nom> -x   # nécessite postgres
 - Un abonné (non admin) ne redescend pas de palier par l'API : pour tester un retour au gratuit, modifier `users.plan` en base.
 - Tests d'intégration : la fixture `api_free` épingle toutes les personnes (`free_pinned`) pour que le Top 10 gratuit ne
   verrouille pas les fiches de la fixture ; le verrouillage est testé à part (`test_free_top10_profiles`).
-- Base de démo : 14 personnes fictives, les 4 plus petites sont hors Top 10 (fiche verrouillée en gratuit).
+- Base de démo : 21 personnes fictives (dont 7 dirigeants français du scénario `RADAR`), 11 hors Top 10 (fiche verrouillée en gratuit).
 - Playwright : chaque script se connecte (`/auth/login`) ; après une dizaine d'exécutions la limitation des tentatives
   (en mémoire) renvoie une erreur et la page s'affiche en **gratuit** → redémarrer auth avant de reprendre des captures.
-- Playwright + compte `admin` : la langue est enregistrée **côté serveur** à chaque bascule FR/EN ; un script qui bascule
+- AMF : la composition CAC 40 / SBF 120 de `fr_indices.yaml` est figée à la main ; la revoir à chaque révision Euronext
+  (mars, juin, septembre, décembre). Les sociétés de droit étranger (Airbus, Stellantis…) ne déclarent pas à l'AMF.
+- AMF : les montants en euros restent à 0 tant que `market` n'a pas chargé les taux BCE (`refresh_fx`).
+- Playwright + compte `admin` : la langue **et la devise** sont enregistrées **côté serveur** à chaque bascule FR/EN ; un script qui bascule
   doit revenir à la langue de départ, sinon la session suivante démarre dans l'autre langue.
 - Docker Hub peut répondre 429 (images de base) : lancer alors api / auth en `uvicorn` (ports 8000 / 8001), une petite
   passerelle sur :8080 qui retire les préfixes `/api` et `/auth`, et `npx vite` (son proxy vise :8080).

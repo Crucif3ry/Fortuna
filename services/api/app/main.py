@@ -14,6 +14,7 @@ from fortuna_common.access import (FREE_HISTORY_DAYS, FREE_POSITIONS, FREE_PROFI
                                    count_api_call, free_profile_ids, resolve_viewer)
 from fortuna_common.db import fetch_all, fetch_one, get_engine
 from fortuna_common.logs import setup_logging
+from fortuna_common.fr_indices import classify as fr_index, members as fr_members
 from fortuna_common.pea import pea_eligible
 from fortuna_common.sqlfrag import EST_AMOUNT, TX_USD
 from fortuna_common.copytrade import Target, allocate, orders_text
@@ -821,6 +822,7 @@ BASKETS = {
     "us-house": ("politicians", ("us_house",)),
     "us-insiders": ("insiders", ("sec_form4",)),
     "eu-insiders": ("insiders", ("de_bafin", "es_cnmv", "fr_amf")),
+    "fr-cac40": ("cac40", ("fr_amf",)),       # dirigeants du CAC 40 (AMF), composition indicative
     "convergence": ("convergence", ()),
 }
 BASKET_DAYS = 90
@@ -840,17 +842,19 @@ def _basket(conn: Connection, basket: str) -> tuple[dict[int, float], list[dict]
                                   WHERE person_id = ANY(:ids) AND value_usd > 0 GROUP BY 1""",
                          ids=[p["id"] for p in people] or [0])
         return {r["security_id"]: r["w"] for r in rows}, [{"slug": p["slug"], "name": p["full_name"]} for p in people]
-    if kind == "insiders":
+    if kind in ("insiders", "cac40"):
         # achats réels de dirigeants sur 90 jours, nets des ventes au marché ; 30 plus gros titres
         rows = fetch_all(conn, f"""
-            SELECT t.security_id,
+            SELECT t.security_id, max(t.raw->>'issuer') AS issuer, max(s.name) AS name,
                    (COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'BUY'), 0)
                     - COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'SELL'), 0))::float AS w
             FROM transactions t JOIN securities s ON s.id = t.security_id
             WHERE t.source = ANY(:src) AND t.open_market AND t.tx_type IN ('BUY', 'SELL') AND t.tx_date >= :since
-            GROUP BY 1 HAVING bool_or(t.tx_type = 'BUY') ORDER BY 2 DESC LIMIT 30""",
+            GROUP BY 1 HAVING bool_or(t.tx_type = 'BUY') ORDER BY w DESC LIMIT 200""",
                          src=list(sources), since=date.today() - timedelta(days=BASKET_DAYS))
-        return {r["security_id"]: r["w"] for r in rows if r["w"] and r["w"] > 0}, []
+        if kind == "cac40":
+            rows = [r for r in rows if (c := fr_index(r["issuer"]) or fr_index(r["name"])) and c[1] == "cac40"]
+        return {r["security_id"]: r["w"] for r in rows[:30] if r["w"] and r["w"] > 0}, []
     rows = fetch_all(conn, """SELECT security_id, score::float AS w FROM convergence_scores
                               WHERE score >= 5 AND NOT cancelled ORDER BY score DESC, buy_usd DESC LIMIT 30""")
     return {r["security_id"]: r["w"] for r in rows}, []
@@ -975,3 +979,66 @@ def insiders(days: int = Query(90, ge=7, le=365), country: Country | None = None
         {base} AND t.tx_type = 'BUY' ORDER BY t.tx_date DESC, t.id DESC LIMIT 40""", **params)
     return {"days": days, "min_insiders": min_insiders, "real": real, "sectors": sectors, "consensus": consensus,
             "recent": recent}
+
+
+@app.get("/insiders/radar")
+def insiders_radar(index: Literal["cac40", "sbf120"] = "cac40", days: int = Query(90, ge=7, le=365),
+                   real: bool = Query(True, description="marché libre seulement : hors attributions, souscriptions, "
+                                                        "exercices et opérations hors plateforme"),
+                   conn: Connection = Depends(db), v: Viewer = Depends(require_pro)):
+    """Radar des dirigeants français (déclarations AMF) sur le CAC 40 ou le SBF 120 : achats / ventes des dirigeants et
+    de leurs holdings familiales (`linked` = personne morale ou proche liée), agrégés par émetteur. Composition des
+    indices indicative (`fortuna_common/fr_indices.yaml`). Montants en USD (convertis par l'interface)."""
+    rows = fetch_all(conn, f"""
+        SELECT t.tx_date, t.filed_date, t.tx_type, {TX_USD}::float AS amount_usd, t.shares::float AS shares,
+               t.price::float AS price, t.currency, t.open_market, t.raw->>'issuer' AS issuer,
+               t.raw->>'linked' AS linked, t.raw->>'venue' AS venue,
+               COALESCE(t.raw->>'off_market', 'false') = 'true' AS off_market,
+               s.ticker, s.market_symbol, s.name AS security_name, COALESCE(s.sector, 'Non classé') AS sector,
+               p.slug, p.full_name, p.role, p.organization, p.is_entity, {PHOTO} AS photo_url
+        FROM transactions t JOIN persons p ON p.id = t.person_id LEFT JOIN securities s ON s.id = t.security_id
+        WHERE t.source = 'fr_amf' AND t.tx_type IN ('BUY', 'SELL') AND t.tx_date >= :since
+              {"AND t.open_market" if real else ""}
+        ORDER BY t.tx_date DESC, t.id DESC""", since=date.today() - timedelta(days=days))
+    issuers: dict[str, dict] = {}
+    recent, all_buyers = [], set()
+    for r in rows:
+        c = fr_index(r["issuer"]) or fr_index(r["organization"]) or fr_index(r["security_name"])
+        if not c or (index == "cac40" and c[1] != "cac40"):
+            continue
+        r["company"], r["index"] = c
+        r["via_holding"] = bool(r["linked"])
+        g = issuers.setdefault(c[0], {"company": c[0], "index": c[1], "ticker": r["ticker"], "market_symbol": r["market_symbol"],
+                                      "sector": r["sector"], "buyers": set(), "sellers": set(), "n_buys": 0, "n_sells": 0,
+                                      "buy_usd": 0.0, "sell_usd": 0.0, "holding_buy_usd": 0.0, "last_buy": None})
+        g["ticker"] = g["ticker"] or r["ticker"]
+        g["market_symbol"] = g["market_symbol"] or r["market_symbol"]
+        usd = r["amount_usd"] or 0.0
+        if r["tx_type"] == "BUY":
+            g["n_buys"] += 1
+            g["buy_usd"] += usd
+            g["buyers"].add(r["full_name"])
+            all_buyers.add(r["slug"])
+            g["holding_buy_usd"] += usd if r["linked"] else 0.0
+            g["last_buy"] = max(filter(None, [g["last_buy"], r["tx_date"]]))
+            if len(recent) < 60:
+                recent.append(r)
+        else:
+            g["n_sells"] += 1
+            g["sell_usd"] += usd
+            g["sellers"].add(r["full_name"])
+    table = []
+    for g in issuers.values():
+        g["n_buyers"], g["n_sellers"] = len(g["buyers"]), len(g["sellers"])
+        g["buyers"] = sorted(g["buyers"])[:5]
+        del g["sellers"]
+        g["net_usd"] = g["buy_usd"] - g["sell_usd"]
+        g["consensus"] = g["n_buyers"] >= 2 and g["net_usd"] > 0
+        table.append(g)
+    table.sort(key=lambda g: (-g["net_usd"], g["company"]))
+    kpi = {"n_issuers": len(table), "n_buyers": len(all_buyers),
+           "buy_usd": sum(g["buy_usd"] for g in table), "sell_usd": sum(g["sell_usd"] for g in table),
+           "holding_buy_usd": sum(g["holding_buy_usd"] for g in table),
+           "n_consensus": sum(1 for g in table if g["consensus"])}
+    return {"index": index, "days": days, "real": real, "members": len(fr_members(index)), "kpi": kpi,
+            "issuers": table, "recent": recent}

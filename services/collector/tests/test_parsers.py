@@ -124,6 +124,45 @@ def test_amf_declaration():
     assert t["price"] == Decimal("645.0000") and t["volume"] == Decimal("2000.0000") and t["isin"] == "FR0000121014"
 
 
+
+def test_amf_holding_rectificative_two_trades():
+    """PDF BDIF réel (anonymisé) : holding liée au dirigeant, deux opérations, déclaration rectificative."""
+    d = parse_declaration_text((FIX / "amf_dd_holding.txt").read_text())
+    assert d["name"] == "Paul EXEMPLE" and d["linked"] == "HOLDING EXEMPLE N.V."
+    assert d["issuer"] == "LOUIS HACHETTE GROUP S.A." and d["replaces"] == "2026DD1120583"
+    t1, t2 = d["transactions"]
+    assert t1["type"] == t2["type"] == "BUY" and t1["date"] == date(2026, 6, 9)
+    assert t1["price"] == Decimal("1.7492") and t1["volume"] == Decimal("3623.0000") and t1["isin"] == "FR001400TL40"
+    assert t1["venue"] == "Euronext Growth Paris" and not t1["off_market"] and t2["volume"] == Decimal("5250.0000")
+
+
+def test_amf_free_shares_are_grants_and_english_copy_ignored():
+    d = parse_declaration_text((FIX / "amf_dd_grant.txt").read_text())
+    (t,) = d["transactions"]          # la copie anglaise (et sa « Cession ») est ignorée
+    assert t["type"] == "GRANT" and t["options_linked"] and t["isin"] == "FR0000052292" and t["date"] == date(2026, 6, 4)
+    assert d["name"] == "Marie EXEMPLE" and d["linked"] is None
+
+
+def test_amf_helpers():
+    from collector.connectors.fr_amf import _date, _person, _tx_type, is_entity_name
+
+    assert _date("1er décembre 2026") == date(2026, 12, 1) and _date("02/12/2026") == date(2026, 12, 2)
+    assert _person("KER HOLDING s.à r.l. de droit luxembourgeois personne morale liée à HLD Europe SCA, administrateur") == (
+        "HLD Europe SCA", "administrateur", "KER HOLDING")
+    assert _person("Clara X personne liée à Isabelle X, DRH") == ("Isabelle X", "DRH", "Clara X")
+    assert _tx_type("Acquisition", True, Decimal("12")) == "EXERCISE" and _tx_type("Acquisition", False, None) == "BUY"
+    assert _tx_type("Attribution définitive d'actions de performance", False, None) == "GRANT"
+    assert is_entity_name("SOCIETE PAUL RICARD") and not is_entity_name("Jean-Luc EXEMPLE")
+
+
+def test_fr_indices():
+    from fortuna_common.fr_indices import classify, in_index
+
+    assert classify("LVMH MOET HENNESSY-LOUIS VUITTON") == ("LVMH", "cac40")
+    assert classify("COMPAGNIE DE SAINT-GOBAIN") == ("Saint-Gobain", "cac40")
+    assert classify("VUSIONGROUP") == ("Vusion", "sbf120") and classify("ABC ARBITRAGE") is None
+    assert in_index("TOTALENERGIES SE", "cac40") and in_index("WENDEL") and not in_index("WENDEL", "cac40")
+
 def test_edgar_cik_search():
     atom = b"""<?xml version="1.0" encoding="ISO-8859-1" ?><feed xmlns="http://www.w3.org/2005/Atom">
       <entry><content type="text/xml"><company-info><cik>0001656456</cik><name>Appaloosa LP</name></company-info></content></entry>

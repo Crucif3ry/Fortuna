@@ -621,3 +621,15 @@ th.num .tw { justify-items: end; }
   .outbox-preview { padding-left: 4px; }
   .recap-top > li { gap: 10px; }
 }
+
+/* ------------------------------------------------------------ radar France (AMF) */
+.subnav { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: -6px; }
+.subnav > a { padding: 8px 14px; font-weight: 620; font-size: 0.92rem; color: var(--text-2); border-bottom: 2px solid transparent; margin-bottom: -1px; text-decoration: none; }
+.subnav > a:hover { color: var(--text-1); }
+.subnav > a.active { color: var(--text-1); border-bottom-color: var(--gold-1); }
+.index-tag { margin-left: 6px; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.04em; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--border-strong); color: var(--text-2); vertical-align: middle; }
+.via-holding { color: var(--text-1); font-weight: 600; }
+@media (min-width: 900px) { .radar-table .cell-person .ellipsis { max-width: 320px; } }
+.filters.radar-filters { flex-direction: row; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 10px; }
+@media (max-width: 420px) { .kpi-value { font-size: 1.1rem; } }
+.radar-who { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

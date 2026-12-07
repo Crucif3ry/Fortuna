@@ -1,4 +1,4 @@
-import { Link, NavLink, Route, Routes } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { SearchBox } from "./components/SearchBox";
 import { Avatar, Empty, Tw } from "./components/ui";
 import { Login, Register, SettingsPage } from "./pages/Account";
@@ -8,6 +8,7 @@ import { InsidersPage } from "./pages/Insiders";
 import { PricingPage } from "./pages/Pricing";
 import { OutboxPage } from "./pages/Outbox";
 import { RecapPage } from "./pages/Recap";
+import { RadarPage } from "./pages/Radar";
 import { PlanToggle } from "./components/pro";
 import { PersonPage } from "./pages/Person";
 import { SearchResults } from "./pages/SearchResults";
@@ -58,6 +59,7 @@ export function Wordmark() {
 
 export function App() {
   const { user, t } = useSession();
+  const loc = useLocation();
   return (
     <div className="app">
       <header className="topbar">
@@ -69,7 +71,7 @@ export function App() {
             <SearchBox />
           </div>
           <nav className="topnav">
-            <NavLink to="/insiders" className="nav-link hide-sm">
+            <NavLink to="/insiders" className={({ isActive }) => `nav-link hide-sm${isActive || loc.pathname === "/radar" ? " active" : ""}`}>
               <Tw k="nav.insiders" />
             </NavLink>
             <NavLink to="/copier" className="nav-link hide-sm">
@@ -112,6 +114,7 @@ export function App() {
           <Route path="/reglages" element={<SettingsPage />} />
           <Route path="/tarifs" element={<PricingPage />} />
           <Route path="/insiders" element={<InsidersPage />} />
+          <Route path="/radar" element={<RadarPage />} />
           <Route path="/copier" element={<CopyPage />} />
           <Route path="/recap" element={<RecapPage />} />
           <Route path="/boite-envoi" element={<OutboxPage />} />

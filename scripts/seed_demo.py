@@ -67,7 +67,9 @@ RECENT = [
     ("Directrice Démo SAP", "executive", "DE", "de_bafin", "Directoire", "SAP SE",
      [(8, "BUY", "SAP", "DE", "DE0007164600", None, 182, {"kind": "Kauf", "shares": 2500})]),
     ("Dirigeant Démo LVMH", "executive", "FR", "fr_amf", "Président-directeur général (fictif)", "LVMH",
-     [(5, "BUY", "MC", "FR", "FR0000121014", None, 640, {"nature": "Acquisition", "shares": 1500})]),
+     [(5, "BUY", "MC", "FR", "FR0000121014", None, 640, {"nature": "Acquisition", "shares": 1500,
+                                                                  "issuer": "LVMH MOET HENNESSY-LOUIS VUITTON",
+                                                                  "venue": "Euronext Paris", "off_market": False})]),
     # petits profils : hors Top 10 du plan gratuit (fiches verrouillées en gratuit)
     ("Sénateur Démo Texas", "politician", "US", "us_senate", "Sénateur", "Sénat des États-Unis",
      [(40, "BUY", "AAPL", "US", None, 8000, None, {})]),
@@ -76,11 +78,36 @@ RECENT = [
     ("Directeur Démo Iberdrola", "executive", "ES", "es_cnmv", "Consejero (fictif)", "Iberdrola",
      [(9, "BUY", "IBE", "ES", "ES0144580Y14", None, 12, {"shares": 1500})]),
     ("Dirigeante Démo Airbus", "executive", "FR", "fr_amf", "Directrice financière (fictif)", "Airbus",
-     [(3, "BUY", "AIR", "FR", "NL0000235190", None, 150, {"nature": "Acquisition", "shares": 100})]),
+     [(3, "BUY", "AIR", "FR", "NL0000235190", None, 150, {"nature": "Acquisition", "shares": 100, "issuer": "AIRBUS SE"})]),
+]
+
+# Radar CAC 40 / SBF 120 (déclarations AMF) : personnes et holdings FICTIVES, émetteurs réels.
+_AMF = {"venue": "Euronext Paris", "off_market": False}
+RADAR = [
+    ("Président Démo TotalEnergies", "executive", "FR", "fr_amf", "Président-directeur général (fictif)", "TotalEnergies",
+     [(4, "BUY", "TTE", "FR", "FR0014000MR3", None, 58, {"nature": "acquisition", "shares": 5000,
+                                                         "issuer": "TOTALENERGIES SE", **_AMF})]),
+    ("Fondateur Démo Vicat", "executive", "FR", "fr_amf", "Président (fictif)", "Vicat",
+     [(7, "BUY", "VCT", "FR", "FR0000031775", None, 61, {"nature": "acquisition", "shares": 8000, "issuer": "VICAT S.A.",
+                                                          "linked": "HOLDING DÉMO FAMILIALE", **_AMF}),
+      (21, "BUY", "VCT", "FR", "FR0000031775", None, 59, {"nature": "acquisition", "shares": 6000, "issuer": "VICAT S.A.",
+                                                           "linked": "HOLDING DÉMO FAMILIALE", **_AMF})]),
+    ("Directrice Démo Danone", "executive", "FR", "fr_amf", "Directrice générale déléguée (fictif)", "Danone",
+     [(11, "BUY", "BN", "FR", "FR0000120644", None, 72, {"nature": "acquisition", "shares": 2000, "issuer": "DANONE", **_AMF})]),
+    ("Administrateur Démo Danone", "executive", "FR", "fr_amf", "Administrateur (fictif)", "Danone",
+     [(16, "BUY", "BN", "FR", "FR0000120644", None, 70, {"nature": "acquisition", "shares": 1000, "issuer": "DANONE", **_AMF})]),
+    ("DG Démo Renault", "executive", "FR", "fr_amf", "Directeur général (fictif)", "Renault",
+     [(9, "SELL", "RNO", "FR", "FR0000131906", None, 44, {"nature": "cession", "shares": 4000, "issuer": "RENAULT", **_AMF})]),
+    ("Dirigeant Démo Hermès", "executive", "FR", "fr_amf", "Membre du comité exécutif (fictif)", "Hermès",
+     [(6, "GRANT", "RMS", "FR", "FR0000052292", None, 0, {"nature": "acquisition définitive d'actions gratuites",
+                                                           "shares": 250, "issuer": "HERMES INTERNATIONAL", **_AMF})]),
+    ("Dirigeante Démo Kering", "executive", "FR", "fr_amf", "Administratrice (fictif)", "Kering",
+     [(13, "BUY", "KER", "FR", "FR0000121485", None, 250, {"nature": "acquisition", "shares": 400, "issuer": "KERING",
+                                                            "venue": "Hors plateforme de négociation", "off_market": True})]),
 ]
 
 
-def seed_recent() -> None:
+def seed_recent(entries=None) -> None:
     from datetime import date, timedelta
     from decimal import Decimal
 
@@ -91,7 +118,7 @@ def seed_recent() -> None:
 
     today = date.today()
     with transaction() as c:
-        for name, cat, country, src, role, org, txs in RECENT:
+        for name, cat, country, src, role, org, txs in (RECENT if entries is None else entries):
             pid = upsert_person(c, PersonIn(source=src, external_id=f"demo:{normalize_name(name)}", full_name=name,
                                             category=cat, country=country, role=role, organization=org))
             c.execute(text("UPDATE persons SET is_demo = TRUE WHERE id = :p"), {"p": pid})
@@ -207,6 +234,7 @@ def seed() -> None:
                        "WHERE external_id IN ('investisseur-demo', 'dirigeant-demo', 'jane example|CA', "
                        "'john sample', 'claire exemple'))"))
     seed_recent()
+    seed_recent(RADAR)
     seed_benchmarks()
     seed_committees()
     jobs.refresh_fx(http)
