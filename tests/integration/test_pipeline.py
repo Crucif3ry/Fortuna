@@ -662,3 +662,35 @@ def test_targeted_recompute_after_ingest(pipeline):
     assert jobs.persons_changed_since_last_compute() == [pid]  # le calcul complet reste à faire
     jobs.compute_all()
     assert jobs.persons_changed_since_last_compute() == []
+
+
+def test_curate_germany_keeps_dax_leaders_and_remembers_dropped():
+    """Allemagne : 10 profils DAX 40 au plus ; un profil écarté ne revient pas avec ses anciennes opérations."""
+    from collector.connectors.de_bafin import DeBafinConnector
+    from fortuna_common.db import transaction
+    from market import jobs
+    from sqlalchemy import text
+
+    from fakes import FakeHttp
+
+    rows = [
+        # (déclarant, fonction, émetteur, ISIN, nature, prix, volume)
+        ("Klein, Christian", "Vorstand", "SAP SE", "DE0007164600", "Kauf", "200,00 EUR", "2.000.000,00 EUR"),
+        ("Busch, Dr. Roland", "Vorstand", "Siemens AG", "DE0007236101", "Kauf", "180,00 EUR", "900.000,00 EUR"),
+        ("Muster, Hans", "Aufsichtsrat", "Kleine Firma AG", "DE000A0XYZ12", "Kauf", "10,00 EUR", "50.000,00 EUR"),
+        ("Petit, Paul", "Aufsichtsrat", "Allianz SE", "DE0008404005", "Verkauf", "250,00 EUR", "10.000,00 EUR"),
+    ]
+    head = ("Emittent;BaFin-ID;ISIN;Meldepflichtiger;Position / Status;Art des Instruments;Art des Geschäfts;"
+            "Durchschnittspreis;Aggregiertes Volumen;Mitteilungsdatum;Datum des Geschäfts;Ort des Geschäfts;"
+            "Datum der Aktivierung\n")
+    csv_text = head + "".join(f"{e};1;{i};{p};{f};Aktie;{k};{pr};{v};01.12.2026;20.11.2026;XETRA;01.12.2026\n"
+                              for p, f, e, i, k, pr, v in rows)
+    http = FakeHttp([("GET", r"sucheForm\.do\?d-4000784-e=1&emittentName=A&", csv_text.encode("utf-8")),
+                     ("GET", r"DealingsInfo", b"<html></html>")])
+    assert DeBafinConnector(http).run() == 3  # « Kleine Firma » hors DAX 40 : ignorée
+    jobs.compute_all()
+    assert jobs.curate_germany(2) == 1
+    with transaction() as c:
+        left = {r[0] for r in c.execute(text("SELECT full_name FROM persons WHERE country='DE'"))}
+    assert left == {"Christian Klein", "Roland Busch"}  # dirigeants acheteurs gardés, vendeur du conseil écarté
+    assert DeBafinConnector(http).run() == 0  # nouveau passage : le profil écarté ne revient pas

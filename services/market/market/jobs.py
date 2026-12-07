@@ -551,20 +551,32 @@ def refresh_benchmarks(http: RateLimitedClient) -> None:
         log.info("Indice %s : %d cours", sym, len(closes))
 
 
-# ---------------------------------------------------------------- curation Espagne
-# même liste que le collecteur CNMV (collector/connectors/es_cnmv.py::IBEX35)
+# ---------------------------------------------------------------- curation Espagne / Allemagne
+# mêmes listes que les collecteurs (collector/connectors/es_cnmv.py::IBEX35, de_bafin.py::DAX40)
 IBEX35 = ["SAN", "BBVA", "ITX", "IBE", "TEF", "REP", "CABK", "AMS", "FER", "ACS", "AENA", "ELE", "NTGY", "GRF", "SAB",
           "BKT", "MAP", "CLNX", "RED", "ENG", "ACX", "SCYR", "LOG", "ROVI", "FDR", "IAG", "IDR", "ANA", "ANE", "SLR",
           "MRL", "COL", "UNI", "PUIG", "MEL"]
+DAX40 = ["ADS", "ALV", "BAS", "BAYN", "BEI", "BMW", "BNR", "CBK", "CON", "DB1", "DBK", "DHL", "DTE", "DTG", "ENR", "EOAN",
+         "FME", "FRE", "G1A", "G24", "HEI", "HEN3", "HNR1", "IFX", "MBG", "MRK", "MTX", "MUV2", "P911", "PAH3", "QIA",
+         "RHM", "RWE", "SAP", "SHL", "SIE", "SY1", "VNA", "VOW3", "ZAL"]
 ES_TOP_ROLES = r"(presidente|presidenta|consejero delegado|consejera delegada|ceo|chief executive|vicepresidente|director general|directora general)"
+# rôles BaFin traduits par le collecteur (« Vorstand » -> Directoire) : le directoire dirige, le conseil de surveillance contrôle
+DE_TOP_ROLES = r"(directoire|vorstand|ceo|chief executive|gérant)"
+CURATION = {
+    "ES": {"env": "ES_MAX_PROFILES", "default": 20, "index": IBEX35, "roles": ES_TOP_ROLES, "label": "Espagne"},
+    "DE": {"env": "DE_MAX_PROFILES", "default": 10, "index": DAX40, "roles": DE_TOP_ROLES, "label": "Allemagne"},
+}
 
 
-def curate_spain(max_profiles: int | None = None) -> int:
-    """Ne garde que les `ES_MAX_PROFILES` (20) profils espagnols les plus marquants ; supprime les autres (leurs
-    déclarations restent marquées comme traitées et ne reviennent pas). Score = volume échangé + valeur, multiplié
-    pour une personne physique (pas une société de portefeuille), un poste de premier plan, un émetteur de l'IBEX 35
-    (poids le plus fort) et un portrait. 0 = pas de limite."""
-    limit = int(os.environ.get("ES_MAX_PROFILES", "20")) if max_profiles is None else max_profiles
+def curate_country(country: str, max_profiles: int | None = None) -> int:
+    """Ne garde que les N profils les plus marquants d'un pays couvert par les seules déclarations de dirigeants
+    (Espagne : 20, Allemagne : 10) ; supprime les autres (leurs déclarations restent marquées comme traitées et ne
+    reviennent pas). Score = volume échangé + valeur, multiplié pour une personne physique (pas une société de
+    portefeuille), un poste de premier plan, un émetteur de l'indice phare (poids le plus fort), des achats (signal
+    plus parlant que des ventes) et un portrait ; un proche (« personne étroitement liée ») compte moins.
+    0 = pas de limite."""
+    cfg = CURATION[country]
+    limit = int(os.environ.get(cfg["env"], str(cfg["default"]))) if max_profiles is None else max_profiles
     if limit <= 0:
         return 0
     with transaction() as c:
@@ -574,16 +586,37 @@ def curate_spain(max_profiles: int | None = None) -> int:
                        (COALESCE(s.buy_volume_usd, 0) + COALESCE(s.sell_volume_usd, 0) + COALESCE(s.total_value_usd, 0) + 1)
                        * (CASE WHEN p.is_entity THEN 0.3 ELSE 1 END)
                        * (CASE WHEN p.role ~* :roles THEN 3 ELSE 1 END)
+                       * (CASE WHEN p.role ~* '(étroitement liée|closely associated|in enger beziehung)' THEN 0.5 ELSE 1 END)
                        * (CASE WHEN EXISTS (SELECT 1 FROM transactions t JOIN securities sc ON sc.id = t.security_id
-                                            WHERE t.person_id = p.id AND sc.country = 'ES' AND sc.ticker = ANY(:ibex))
+                                            WHERE t.person_id = p.id AND sc.country = :country AND sc.ticker = ANY(:idx))
                                THEN 10 ELSE 1 END)
+                       * (CASE WHEN COALESCE(s.n_buys, 0) > 0 THEN 1.5 ELSE 1 END)
                        * (CASE WHEN EXISTS (SELECT 1 FROM person_photos ph WHERE ph.person_id = p.id) THEN 1.5 ELSE 1 END)
                        AS score
                 FROM persons p LEFT JOIN person_stats s ON s.person_id = p.id
-                WHERE p.country = 'ES'
-            ), ranked AS (SELECT id, row_number() OVER (ORDER BY score DESC, id) AS rk FROM scored)
-            DELETE FROM persons WHERE id IN (SELECT id FROM ranked WHERE rk > :lim)"""),
-            {"roles": ES_TOP_ROLES, "lim": limit, "ibex": IBEX35}).rowcount
+                WHERE p.country = :country
+            ), ranked AS (SELECT id, row_number() OVER (ORDER BY score DESC, id) AS rk FROM scored),
+            dropped AS (SELECT id FROM ranked WHERE rk > :lim),
+            -- mémo « écarté le … » : le collecteur BaFin (export CSV complet à chaque passage) ne réinsère pas ses
+            -- anciennes opérations ; une opération plus récente peut le faire revenir (et il est réévalué)
+            memo AS (INSERT INTO ingested_documents (source, doc_id, status, detail)
+                     SELECT pi.source, 'curated:' || pi.external_id, 'skipped', 'profil retiré par la curation'
+                     FROM person_identifiers pi JOIN dropped d ON d.id = pi.person_id
+                     ON CONFLICT (source, doc_id) DO UPDATE SET ingested_at = now())
+            DELETE FROM persons WHERE id IN (SELECT id FROM dropped)"""),
+            {"roles": cfg["roles"], "lim": limit, "idx": cfg["index"], "country": country}).rowcount
     if n:
-        log.info("Espagne : %d profils peu significatifs retirés (limite %d)", n, limit)
+        log.info("%s : %d profils peu significatifs retirés (limite %d)", cfg["label"], n, limit)
     return n
+
+
+def curate_spain(max_profiles: int | None = None) -> int:
+    return curate_country("ES", max_profiles)
+
+
+def curate_germany(max_profiles: int | None = None) -> int:
+    return curate_country("DE", max_profiles)
+
+
+def curate_all() -> int:
+    return sum(curate_country(c) for c in CURATION)

@@ -178,6 +178,8 @@ flowchart LR
 - **Performance par période** (`period_returns`) : portefeuille actuel, poids d'aujourd'hui, rendement de chaque ligne
   entre le cours d'il y a 1 mois / 1 an / 5 ans et le dernier cours ; non calculée si moins de 50 % de la valeur a un
   historique. Triable : `GET /api/persons?sort=perf_1m|perf_1y|perf_5y`.
+- **Curation** (`jobs.curate_country`) : Espagne (IBEX 35, 20 profils) et Allemagne (DAX 40, 10 profils) ne gardent que
+  les dirigeants les plus marquants (volume, poste, émetteur de l'indice, achats, portrait).
 - **Montant estimé** : une opération sans montant ni prix (exercice, don, attribution…) est valorisée à
   quantité × cours de clôture du jour (`amount_est`, affiché « ≈ »).
 

@@ -114,8 +114,8 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
 | AMF BDIF | `fr_amf` | déclarations dirigeants | **expérimental, désactivé** ; URL de listing non documentée (`AMF_LIST_URL`) |
 | OGE (US) | `us_oge` | 278-T du Président, VP, ministres… | API JSON `extapps2.oge.gov/201/Presiden.nsf/API.xsp/v3/rest` + PDF ; **scans OCR** (Trump) : parseur tolérant (dates « 9/1812026 », « salo »), montants rattachés aux fourchettes officielles |
 | UK Parliament | `uk_parliament` | registre des intérêts (Shareholdings) | `interests-api.parliament.uk`, pages de **20 max** quel que soit `Take` ; photos officielles `members-api…/Thumbnail` |
-| BaFin (DE) | `de_bafin` | Directors' Dealings (art. 19 MAR) | export CSV par initiale d'émetteur (cookie de session), ~1 an d'historique ; prix moyen + volume agrégé |
-| CNMV (ES) | `es_cnmv` | notifications dirigeants (art. 19 MAR) | liste `Directivos-Resultado.aspx?fechad=…&fechah=…&page=n` puis PDF « Standard Form » ; **émetteurs IBEX 35 seulement** (`CNMV_IBEX_ONLY`), puis `jobs.curate_spain` garde les `ES_MAX_PROFILES`=20 profils les plus marquants (`python -m market curate`) |
+| BaFin (DE) | `de_bafin` | Directors' Dealings (art. 19 MAR) | export CSV par initiale d'émetteur (cookie de session), ~1 an d'historique ; prix moyen + volume agrégé ; **émetteurs DAX 40 seulement** (`BAFIN_DAX_ONLY`), puis `jobs.curate_germany` garde les `DE_MAX_PROFILES`=10 profils les plus marquants (profil écarté mémorisé `curated:<nom>` dans `ingested_documents` : seules ses opérations postérieures le font revenir) |
+| CNMV (ES) | `es_cnmv` | notifications dirigeants (art. 19 MAR) | liste `Directivos-Resultado.aspx?fechad=…&fechah=…&page=n` puis PDF « Standard Form » ; **émetteurs IBEX 35 seulement** (`CNMV_IBEX_ONLY`), puis `jobs.curate_spain` garde les `ES_MAX_PROFILES`=20 profils les plus marquants (`python -m market curate` = Espagne + Allemagne, `jobs.curate_country`) |
 
 - Investisseurs/dirigeants suivis : `services/collector/collector/registry.yaml` (`cik` connu ou
   `edgar_name` résolu via la recherche EDGAR ; entrée ignorée si introuvable). Les élus sont découverts
@@ -172,7 +172,7 @@ Migrations appliquées :
 
 La prochaine migration est la 009.
 
-État des tests : 43 tests unitaires (collector + market) et 20 tests d'intégration, tous verts.
+État des tests : 43 tests unitaires (collector + market) et 21 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
 - vrai paiement : webhook du prestataire → `users.plan`, puis `BILLING_MODE` ≠ simulation ;

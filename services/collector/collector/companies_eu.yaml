@@ -201,6 +201,13 @@
 - { ticker: SIX2, country: DE, sector: Industrie, name: "Sixt", alias: [sixt se, sixt] }
 - { ticker: SY1, country: DE, sector: Matériaux, name: "Symrise", alias: [symrise] }
 - { ticker: HNR1, country: DE, sector: Finance, name: "Hannover Rück", alias: [hannover ruck] }
+- { ticker: BNR, country: DE, sector: Industrie, name: "Brenntag", alias: [brenntag] }
+- { ticker: DTG, country: DE, sector: Industrie, name: "Daimler Truck", alias: [daimler truck] }
+- { ticker: FME, country: DE, sector: Santé, name: "Fresenius Medical Care", alias: [fresenius medical care] }
+- { ticker: G1A, country: DE, sector: Industrie, name: "GEA Group", alias: [gea group] }
+- { ticker: PAH3, country: DE, sector: Finance, name: "Porsche Automobil Holding", alias: [porsche automobil holding] }
+- { ticker: QIA, country: DE, sector: Santé, name: "Qiagen", alias: [qiagen] }
+- { ticker: G24, country: DE, sector: Communication, name: "Scout24", alias: [scout24] }
 # ---- Espagne (BME)
 - { ticker: SAN, country: ES, sector: Finance, name: "Banco Santander", alias: [banco santander, santander] }
 - { ticker: BBVA, country: ES, sector: Finance, name: "BBVA", alias: [banco bilbao vizcaya, bbva] }

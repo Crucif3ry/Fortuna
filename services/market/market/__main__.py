@@ -66,7 +66,7 @@ def pipeline() -> None:
         _step(jobs.refresh_prices, http)
         # calcul dès que les cours récents sont là : valorisations visibles sans attendre le rattrapage 5 ans
         _compute()
-        _step(jobs.curate_spain)
+        _step(jobs.curate_all)
         try:
             if jobs.backfill_prices(http):
                 _compute()  # performance 1 an / 5 ans avec l'historique rattrapé
@@ -137,7 +137,7 @@ def main() -> None:
     elif args.cmd == "analytics":
         jobs.compute_all()
     elif args.cmd == "curate":
-        jobs.curate_spain()
+        jobs.curate_all()
     else:
         s = BlockingScheduler(timezone="UTC")
         if os.environ.get("RUN_ON_START", "true").lower() == "true":

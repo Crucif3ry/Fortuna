@@ -12,8 +12,11 @@ import io
 import re
 import string
 from collections import Counter
+import os
 from datetime import datetime
 from decimal import Decimal
+
+from sqlalchemy import text
 
 from fortuna_common.db import transaction
 from fortuna_common.store import PersonIn, SecurityIn, TransactionIn, insert_transaction, upsert_person
@@ -36,6 +39,19 @@ ENTITY_RE = re.compile(r"\b(gmbh|ag|kg|kgaa|se|mbh|ug|gbr|ohg|stiftung|holding|v
                        r"vermögensverwaltung|trust|foundation|ltd|limited|llc|inc|s\.?a\.?|b\.?v\.?|n\.?v\.?|"
                        r"invest\w*|capital|partners|fund|e\.v\.)\b", re.I)
 TITLES = re.compile(r"\b(dr\.?|prof\.?|dipl\.?-?\w*\.?|ing\.?|mag\.?)\s*", re.I)
+
+
+# Émetteurs du DAX 40 (tickers de companies_eu.yaml) : seuls les dirigeants des grandes valeurs allemandes sont suivis
+# (BAFIN_DAX_ONLY=false pour tout collecter) ; market.jobs.curate_germany garde ensuite les 10 profils les plus marquants.
+DAX40 = {"ADS", "ALV", "BAS", "BAYN", "BEI", "BMW", "BNR", "CBK", "CON", "DB1", "DBK", "DHL", "DTE", "DTG", "ENR", "EOAN",
+         "FME", "FRE", "G1A", "G24", "HEI", "HEN3", "HNR1", "IFX", "MBG", "MRK", "MTX", "MUV2", "P911", "PAH3", "QIA",
+         "RHM", "RWE", "SAP", "SHL", "SIE", "SY1", "VNA", "VOW3", "ZAL"}
+DAX_ONLY = os.environ.get("BAFIN_DAX_ONLY", "true").lower() == "true"
+
+
+def is_dax40(issuer: str | None) -> bool:
+    sec = match_company(issuer or "")
+    return bool(sec and sec.country == "DE" and sec.ticker in DAX40)
 
 
 def de_number(v: str | None) -> tuple[Decimal | None, str | None]:
@@ -102,13 +118,21 @@ class DeBafinConnector(Connector):
             if r.status_code != 200 or "Emittent;" not in r.text[:200]:
                 continue
             rows = parse_export(r.text)
+            if DAX_ONLY:
+                rows = [row for row in rows if is_dax40(row["issuer"])]
             n += self._ingest(rows)
         return n
 
     def _ingest(self, rows: list[dict]) -> int:
         n = 0
         with transaction() as c:
+            curated = {r[0].removeprefix("curated:"): r[1] for r in c.execute(text(
+                "SELECT doc_id, ingested_at::date FROM ingested_documents WHERE source=:s AND doc_id LIKE 'curated:%'"),
+                {"s": SOURCE})}
             for row in rows:
+                since = curated.get(normalize_name(row["person"]))
+                if since and row["date"] <= since:
+                    continue  # profil écarté par la curation : seules ses opérations postérieures le font revenir
                 role = next((v for k, v in ROLE_MAP.items() if row["position"].lower().startswith(k)), row["position"])
                 pid = upsert_person(c, PersonIn(
                     source=SOURCE, external_id=normalize_name(row["person"]), full_name=row["person"],
