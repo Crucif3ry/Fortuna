@@ -1,4 +1,8 @@
-# CLAUDE.md — Fortuna
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Fortuna
 
 Fortuna collecte les **déclarations officielles** d'achats/ventes d'actions et de portefeuilles de personnes
 influentes (élus, investisseurs, dirigeants) aux **États-Unis, Canada, Royaume-Uni, France, Allemagne, Espagne
@@ -213,7 +217,15 @@ pytest services/collector services/market        # tests unitaires (parseurs, ca
 docker compose up -d postgres && pytest tests/integration   # bout en bout sur la base fortuna_test
 python scripts/seed_demo.py [--purge]             # données FICTIVES pour travailler l'UI hors réseau
 cd services/frontend && npm install && npm run dev   # Vite :5173, proxy /api /auth -> :8080
-npm run typecheck
+npm run typecheck                                 # pas de linter configuré (ni ruff ni eslint)
+npm run build                                     # tsc -b && vite build
+```
+
+Un seul test (pas de pytest.ini : passer le chemin du fichier) :
+
+```bash
+pytest services/market/tests/test_analytics.py -k period_returns
+pytest tests/integration/test_pipeline.py::test_<nom> -x   # nécessite postgres (base fortuna_test)
 ```
 
 ## Conventions
