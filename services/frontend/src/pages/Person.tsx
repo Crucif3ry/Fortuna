@@ -145,6 +145,11 @@ export function PersonPage() {
         <div className="profile-actions">
           <AlertButton slug={person.slug} name={person.full_name} />
           <ExportMenu slug={person.slug} />
+          {positions && positions.length > 0 && (
+            <Link to={isPro ? `/copier?personne=${encodeURIComponent(person.slug)}` : "/tarifs"} className="btn btn-ghost" title={t("copy.title")}>
+              {isPro ? "⧉" : "🔒"} <Tw k="person.copy" />
+            </Link>
+          )}
           {user ? (
             <button className={`btn ${isFav ? "btn-ghost" : "btn-primary"}`} onClick={() => toggleFavorite(person.slug)}>
               <Tw k={isFav ? "person.following" : "person.follow"} />

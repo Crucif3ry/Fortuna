@@ -427,6 +427,59 @@ export function setToken(t: string | null) {
   authToken = t;
 }
 
+export type BasketId = "us-senate" | "us-house" | "us-insiders" | "eu-insiders" | "convergence";
+
+export interface CopyBasket {
+  id: BasketId;
+  n_lines: number;
+  days: number;
+  persons: { slug: string; name: string }[];
+}
+
+export interface CopyLine {
+  symbol: string;
+  ticker: string | null;
+  name: string;
+  price: number;
+  price_date: string | null;
+  target_weight: number;
+  weight: number;
+  shares: number;
+  value: number;
+  held: number;
+  order: "BUY" | "SELL" | null;
+  order_shares: number;
+  order_amount: number;
+  pea_eligible: boolean | null;
+}
+
+/** Simulateur Copy-Portfolio (Pro) : montants dans `currency` (devise choisie), actions entières. */
+export interface CopyResult {
+  currency: string;
+  source: { person?: string; name?: string; basket?: BasketId };
+  persons: { slug: string; name: string }[];
+  lines: CopyLine[];
+  total: number;
+  invested: number;
+  cash_left: number;
+  buy_amount: number;
+  sell_amount: number;
+  n_lines: number;
+  too_expensive: string[];
+  unpriced: string[];
+  unknown_holdings: string[];
+  orders_text: string;
+}
+
+export interface CopyRequest {
+  person?: string;
+  basket?: BasketId;
+  capital: number;
+  currency: string;
+  holdings?: { symbol: string; shares: number }[];
+  max_lines?: number;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (init.body) headers["Content-Type"] = "application/json";
@@ -494,6 +547,8 @@ export const api = {
   fx: () => request<Record<string, number | string | null>>("/api/fx"),
   performance: (slug: string, period: string, benchmark?: string) =>
     request<Performance>(`/api/persons/${encodeURIComponent(slug)}/performance${qs({ period, benchmark })}`),
+  copyBaskets: () => request<CopyBasket[]>("/api/copy/baskets"),
+  copySimulate: (b: CopyRequest) => request<CopyResult>("/api/copy/simulate", { method: "POST", body: JSON.stringify(b) }),
   insiders: (p: { days?: number; country?: string; real?: boolean }) =>
     request<Insiders>(`/api/insiders${qs({ ...p, real: p.real === undefined ? undefined : String(p.real) })}`),
   convergence: (p: { min_score?: number; country?: string; limit?: number }) =>

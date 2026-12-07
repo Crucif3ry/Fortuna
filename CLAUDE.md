@@ -114,6 +114,11 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   sur 1 / 3 / 5 ans (déclarations rejouées, sans délai par défaut + bascule « Ajusté au délai »), indice : S&P 500 /
   CAC 40 en tête, défaut selon le pays de la personne (`DEFAULT_BENCH`), source : indice `benchmark_prices` (tâche `benchmarks_job` au démarrage puis toutes les 6 h, indépendante du pipeline),
   sinon ETF qui le réplique (`BENCHMARK_ETFS`, SPY…), sinon message « indice pas encore chargé » (`benchmark_source`) ;
+  simulateur **Copy-Portfolio** `POST /copy/simulate` (page `/copier`, bouton « Copier » du profil) : sans état,
+  `fortuna_common/copytrade.py::allocate` = actions entières (arrondi inférieur puis reliquat aux lignes les plus en
+  retard), ligne trop chère écartée et poids réparti, rééquilibrage depuis la détention saisie (« AAPL 10 », hors cible
+  = vendu), devise de l'utilisateur ; source = portefeuille d'une personne ou panier `GET /copy/baskets` (`BASKETS` :
+  top 5 sénateurs / représentants US, dirigeants US / européens qui achètent sur 90 j, convergence ≥ 5) ;
   `/insiders` (Form 4 / BaFin / CNMV / AMF par secteur + consensus = ≥ 2 dirigeants acheteurs sans vente nette),
   alertes `/auth/alerts` (e-mail SMTP, webhook Discord restreint à discord.com + test, SMS Twilio ; envoi par
   `market/alerts.py` toutes les `ALERTS_EVERY_MINUTES`), console développeur `/auth/api-keys` (clé montrée une fois).
@@ -199,7 +204,7 @@ Migrations appliquées :
 
 La prochaine migration est la 012.
 
-État des tests : 48 tests unitaires (collector + market) et 24 tests d'intégration, tous verts.
+État des tests : 49 tests unitaires (collector + market) et 25 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
 - vrai paiement : webhook du prestataire → `users.plan`, puis `BILLING_MODE` ≠ simulation ;

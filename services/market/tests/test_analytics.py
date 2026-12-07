@@ -294,3 +294,27 @@ def test_replay_snapshots_and_set():
     assert vals[3] == 300.0           # la hausse du titre 1 ne compte plus
     s, _ = replay_index(d, prices, [Event(d[0], "set", "f4", 1, 10), Event(d[0], "set", "f4", 1, 4)])
     assert s[3] == 400.0
+
+
+def test_copy_portfolio_allocation():
+    """Copy-Portfolio : actions entières, reliquat réinvesti, lignes trop chères, rééquilibrage depuis l'existant."""
+    from fortuna_common.copytrade import Target, allocate, orders_text
+
+    t = [Target("AAA", "A", 50, 100.0), Target("BBB", "B", 30, 33.0), Target("CCC", "C", 20, 3000.0),
+         Target("DDD", "D", 5, None)]
+    r = allocate(t, 1000.0)
+    by = {x["symbol"]: x for x in r["lines"]}
+    # 52,6 % de 1000 = 526 → 5 AAA ; 31,6 % = 316 → 9 BBB ; CCC (3000 €) trop cher ; puis reliquat
+    assert by["AAA"]["shares"] >= 5 and by["BBB"]["shares"] >= 9 and by["CCC"]["shares"] == 0
+    assert r["cash_left"] >= 0 and abs(r["invested"] + r["cash_left"] - 1000) < 1e-6
+    assert r["cash_left"] < 100  # le reliquat a servi tant qu'une action restait abordable
+    assert r["too_expensive"] == ["CCC"] and r["unpriced"] == ["DDD"]
+    # rééquilibrage : 8 AAA déjà détenus + une ligne hors cible vendue, aucun apport
+    r2 = allocate(t[:2], 0.0, {"AAA": 8, "ZZZ": 10}, {"ZZZ": 20.0})
+    b2 = {x["symbol"]: x for x in r2["lines"]}
+    assert r2["total"] == 8 * 100 + 10 * 20
+    assert b2["ZZZ"]["order"] == "SELL" and b2["ZZZ"]["order_shares"] == 10
+    assert b2["AAA"]["order"] == "SELL" and b2["BBB"]["order"] == "BUY"
+    assert r2["buy_amount"] <= r2["sell_amount"] + 1e-6  # les ventes financent les achats
+    assert orders_text(r2["lines"]).splitlines()[0].startswith("SELL")
+    assert allocate(t, 1000.0, max_lines=1)["lines"][0]["target_weight"] == 100

@@ -3,6 +3,7 @@ import { SearchBox } from "./components/SearchBox";
 import { Avatar, Empty, Tw } from "./components/ui";
 import { Login, Register, SettingsPage } from "./pages/Account";
 import { Home } from "./pages/Home";
+import { CopyPage } from "./pages/Copy";
 import { InsidersPage } from "./pages/Insiders";
 import { PricingPage } from "./pages/Pricing";
 import { PlanToggle } from "./components/pro";
@@ -69,6 +70,9 @@ export function App() {
             <NavLink to="/insiders" className="nav-link hide-sm">
               <Tw k="nav.insiders" />
             </NavLink>
+            <NavLink to="/copier" className="nav-link hide-sm">
+              <Tw k="nav.copy" />
+            </NavLink>
             <NavLink to="/tarifs" className="nav-link hide-sm">
               <Tw k="nav.pricing" />
             </NavLink>
@@ -106,6 +110,7 @@ export function App() {
           <Route path="/reglages" element={<SettingsPage />} />
           <Route path="/tarifs" element={<PricingPage />} />
           <Route path="/insiders" element={<InsidersPage />} />
+          <Route path="/copier" element={<CopyPage />} />
           <Route path="*" element={<Empty>{t("common.notFound")}</Empty>} />
         </Routes>
       </main>

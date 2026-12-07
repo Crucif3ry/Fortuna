@@ -544,3 +544,17 @@ th.num .tw { justify-items: end; }
 .avatar-actions p { flex-basis: 100%; margin: 2px 0 0; }
 .file-btn { position: relative; cursor: pointer; }
 .file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+
+/* Simulateur Copy-Portfolio */
+.basket-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.basket { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text-1); cursor: pointer; font: inherit; }
+.basket:hover { border-color: var(--border-strong); }
+.basket.on { border-color: var(--text-1); box-shadow: inset 0 0 0 1px var(--text-1); }
+.copy-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 20px; margin-top: 16px; }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field input, .field textarea, .field select { padding: 9px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); color: var(--text-1); font: inherit; }
+.field input[type="number"] { width: 10rem; }
+.field textarea { width: 100%; max-width: 28rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9rem; margin-top: 12px; }
+.copy-form label.check { display: inline-flex; align-items: center; gap: 8px; padding-bottom: 9px; }
+.basket .tw-block { justify-items: start; }
+.order-cell { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }

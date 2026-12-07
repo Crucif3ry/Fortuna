@@ -780,3 +780,29 @@ def test_delay_adjusted_performance(api):
     assert d["delay_gap_pts"] < -25 and d["median_delay_days"] == 30
     assert all(p["delayed"] == 100 for p in d["points"] if p["date"] < (date.today() - timedelta(days=60)).isoformat()
                and p["portfolio"] is not None)
+
+
+def test_copy_portfolio(api, api_free):
+    """Simulateur Copy-Portfolio (Pro) : actions entières, reliquat, rééquilibrage, paniers ; 402 en gratuit."""
+    body = {"person": "test-investor", "capital": 10000, "currency": "EUR"}
+    assert api_free.post("/copy/simulate", json=body).status_code == 402
+    assert api_free.get("/copy/baskets").status_code == 402
+    r = api.post("/copy/simulate", json=body).json()
+    assert r["currency"] == "EUR" and r["lines"] and r["source"]["person"] == "test-investor"
+    assert abs(r["invested"] + r["cash_left"] - 10000) < 1e-6 and r["cash_left"] >= 0
+    assert all(float(x["shares"]).is_integer() and x["order"] in ("BUY", None) for x in r["lines"])
+    assert r["orders_text"].startswith("BUY ")
+    first = r["lines"][0]
+    # rééquilibrage : on détient déjà le double de la cible de la 1re ligne et un titre hors cible
+    held = [{"symbol": first["symbol"], "shares": first["shares"] * 2 + 1}, {"symbol": "TSLA", "shares": 3}]
+    r2 = api.post("/copy/simulate", json=body | {"capital": 0, "holdings": held}).json()
+    by = {x["symbol"]: x for x in r2["lines"]}
+    assert by[first["symbol"]]["order"] == "SELL"
+    assert r2["total"] > 0 and r2["buy_amount"] <= r2["sell_amount"] + 1e-6
+    baskets = {b["id"]: b for b in api.get("/copy/baskets").json()}
+    assert set(baskets) == {"us-senate", "us-house", "us-insiders", "eu-insiders", "convergence"}
+    for bid, b in baskets.items():
+        res = api.post("/copy/simulate", json={"basket": bid, "capital": 5000, "currency": "USD"})
+        assert res.status_code == 200, bid
+        assert len(res.json()["lines"]) == min(b["n_lines"], 20) or res.json()["unpriced"], bid
+    assert api.post("/copy/simulate", json={"capital": 10}).status_code == 422

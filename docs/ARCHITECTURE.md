@@ -147,13 +147,18 @@ flowchart TD
 
     FREE --> H["history_cutoff = aujourd'hui − 30 j<br/>lignes plus anciennes jamais envoyées,<br/>seul leur nombre <code>locked</code>"]
     FREE --> L["positions : 10 premières lignes,<br/>reste agrégé <code>locked_value_usd</code>"]
-    FREE --> X["export.csv · performance 3 / 5 ans · insiders · convergence<br/>→ HTTP 402 {code: pro_required}"]
+    FREE --> X["export.csv · performance 3 / 5 ans · insiders · convergence · copy<br/>→ HTTP 402 {code: pro_required}"]
     FREE --> N["pea_eligible = null, convergence = {locked}<br/>performance : 1 an brut, sans indice ni délai"]
-    PRO --> ALL["historique complet, toutes les lignes,<br/>export CSV, surperformance vs indice, Insiders,<br/>score de convergence, badge PEA*,<br/>courbes 1 / 3 / 5 ans sans délai ou ajustées"]
+    PRO --> ALL["historique complet, toutes les lignes,<br/>export CSV, surperformance vs indice, Insiders,<br/>score de convergence, badge PEA*,<br/>courbes 1 / 3 / 5 ans sans délai ou ajustées,<br/>simulateur Copy-Portfolio"]
 ```
 
 Badge PEA\* : règle indicative sur le préfixe de l'ISIN (UE / EEE, fonds exclus), exceptions dans
 `fortuna_common/pea_exceptions.yaml` ; le champ `pea_eligible` n'est rempli que pour un visiteur Pro.
+
+Simulateur Copy-Portfolio (`POST /api/copy/simulate`, Pro, sans état) : pondérations du portefeuille d'une personne ou
+d'un panier (`GET /api/copy/baskets`), derniers cours convertis dans la devise demandée, puis
+`fortuna_common/copytrade.py::allocate` (actions entières, reliquat, rééquilibrage depuis la détention saisie). Rien
+n'est enregistré : l'utilisateur recopie les ordres chez son courtier.
 
 Côté `auth`, la même dépendance `require_pro` protège alertes et clés API. L'interface ne fait que refléter ces
 réponses (lignes floutées factices, `ProTeaser`) : aucune donnée Pro n'est envoyée à un visiteur gratuit.

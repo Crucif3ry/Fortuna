@@ -7,12 +7,14 @@ from datetime import date, timedelta
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection
 
 from fortuna_common.access import FREE_HISTORY_DAYS, FREE_POSITIONS, Viewer, resolve_viewer
 from fortuna_common.db import fetch_all, fetch_one, get_engine
 from fortuna_common.logs import setup_logging
 from fortuna_common.pea import pea_eligible
+from fortuna_common.copytrade import Target, allocate, orders_text
 from fortuna_common.replay import Event, aligned, replay_index, total_return
 
 setup_logging()
@@ -681,6 +683,121 @@ def _median_delay(conn: Connection, pid: int) -> int | None:
             SELECT DISTINCT ON (source, as_of_date) filed_date - as_of_date FROM holdings
             WHERE person_id = :p AND filed_date IS NOT NULL) x WHERE lag >= 0""", p=pid)
     return None if not row or row["m"] is None else round(row["m"])
+
+
+# ---------------------------------------------------------------- Pro : simulateur Copy-Portfolio
+class HeldIn(BaseModel):
+    symbol: str = Field(min_length=1, max_length=20)
+    shares: float = Field(ge=0, le=1e9)
+
+
+class CopyIn(BaseModel):
+    person: str | None = Field(None, max_length=120)
+    basket: str | None = Field(None, max_length=30)
+    capital: float = Field(10000, ge=0, le=1e9)
+    currency: Literal["USD", "EUR", "CAD", "GBP", "CHF"] = "EUR"
+    holdings: list[HeldIn] = Field(default_factory=list, max_length=200)
+    max_lines: int = Field(20, ge=1, le=50)
+
+
+# paniers prédéfinis : (type, sources) — libellés traduits côté interface (copy.basket.<id>)
+BASKETS = {
+    "us-senate": ("politicians", ("us_senate",)),
+    "us-house": ("politicians", ("us_house",)),
+    "us-insiders": ("insiders", ("sec_form4",)),
+    "eu-insiders": ("insiders", ("de_bafin", "es_cnmv", "fr_amf")),
+    "convergence": ("convergence", ()),
+}
+BASKET_DAYS = 90
+
+
+def _basket(conn: Connection, basket: str) -> tuple[dict[int, float], list[dict]]:
+    """Pondérations (security_id → poids) d'un panier, et personnes retenues (paniers d'élus)."""
+    kind, sources = BASKETS[basket]
+    if kind == "politicians":
+        # les 5 élus de la source dont le portefeuille reconstitué pèse le plus, positions additionnées
+        people = fetch_all(conn, """
+            SELECT p.id, p.slug, p.full_name FROM persons p JOIN person_stats st ON st.person_id = p.id
+            WHERE p.category = 'politician' AND st.total_value_usd > 0
+              AND EXISTS (SELECT 1 FROM transactions t WHERE t.person_id = p.id AND t.source = ANY(:src))
+            ORDER BY st.total_value_usd DESC LIMIT 5""", src=list(sources))
+        rows = fetch_all(conn, """SELECT security_id, sum(value_usd)::float AS w FROM positions
+                                  WHERE person_id = ANY(:ids) AND value_usd > 0 GROUP BY 1""",
+                         ids=[p["id"] for p in people] or [0])
+        return {r["security_id"]: r["w"] for r in rows}, [{"slug": p["slug"], "name": p["full_name"]} for p in people]
+    if kind == "insiders":
+        # achats réels de dirigeants sur 90 jours, nets des ventes au marché ; 30 plus gros titres
+        rows = fetch_all(conn, f"""
+            SELECT t.security_id,
+                   (COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'BUY'), 0)
+                    - COALESCE(sum({TX_USD}) FILTER (WHERE t.tx_type = 'SELL'), 0))::float AS w
+            FROM transactions t JOIN securities s ON s.id = t.security_id
+            WHERE t.source = ANY(:src) AND t.open_market AND t.tx_type IN ('BUY', 'SELL') AND t.tx_date >= :since
+            GROUP BY 1 HAVING bool_or(t.tx_type = 'BUY') ORDER BY 2 DESC LIMIT 30""",
+                         src=list(sources), since=date.today() - timedelta(days=BASKET_DAYS))
+        return {r["security_id"]: r["w"] for r in rows if r["w"] and r["w"] > 0}, []
+    rows = fetch_all(conn, """SELECT security_id, score::float AS w FROM convergence_scores
+                              WHERE score >= 5 AND NOT cancelled ORDER BY score DESC, buy_usd DESC LIMIT 30""")
+    return {r["security_id"]: r["w"] for r in rows}, []
+
+
+def _quotes(conn: Connection, ids: list[int] | None = None, symbols: list[str] | None = None) -> list[dict]:
+    """Dernier cours de titres (par id ou par symbole de marché / ticker) et sa date."""
+    return fetch_all(conn, """
+        SELECT s.id, COALESCE(s.market_symbol, s.ticker) AS symbol, s.ticker, s.name, s.currency, s.isin, s.country,
+               pr.close::float AS close, pr.date AS price_date
+        FROM securities s
+        LEFT JOIN LATERAL (SELECT close, date FROM prices WHERE security_id = s.id ORDER BY date DESC LIMIT 1) pr ON TRUE
+        WHERE s.id = ANY(:ids) OR upper(s.market_symbol) = ANY(:sy) OR upper(s.ticker) = ANY(:sy)""",
+                     ids=ids or [0], sy=[x.upper() for x in symbols or []] or [""])
+
+
+@app.get("/copy/baskets")
+def copy_baskets(conn: Connection = Depends(db), v: Viewer = Depends(require_pro)):
+    """Paniers prédéfinis du simulateur : nombre de lignes et élus retenus."""
+    out = []
+    for bid in BASKETS:
+        w, people = _basket(conn, bid)
+        out.append({"id": bid, "n_lines": len(w), "persons": people, "days": BASKET_DAYS})
+    return out
+
+
+@app.post("/copy/simulate")
+def copy_simulate(body: CopyIn, conn: Connection = Depends(db), v: Viewer = Depends(require_pro)):
+    """Réplique le portefeuille d'une personnalité ou d'un panier avec un capital virtuel : actions entières, ordres
+    (achats et ventes depuis la détention déclarée), reliquat. Sans état : rien n'est enregistré."""
+    people: list[dict] = []
+    if body.person:
+        p = _person(conn, body.person)
+        weights = {r["security_id"]: r["value_usd"] for r in _positions(conn, p["id"])}
+        source = {"person": p["slug"], "name": p["full_name"]}
+    elif body.basket in BASKETS:
+        weights, people = _basket(conn, body.basket)
+        source = {"basket": body.basket}
+    else:
+        raise HTTPException(422, "person ou basket requis")
+    fx = {r["currency"]: r["rate_usd"] for r in fetch_all(conn, """
+        SELECT DISTINCT ON (currency) currency, rate_usd::float AS rate_usd FROM fx_rates ORDER BY currency, date DESC""")}
+    fx["USD"] = 1.0
+    if body.currency not in fx:
+        raise HTTPException(409, {"code": "fx_missing", "message": f"Taux de change {body.currency} pas encore chargé"})
+    conv = lambda close, cur: None if close is None or cur not in fx else close * fx[cur] / fx[body.currency]  # noqa: E731
+    quotes = {q["id"]: q for q in _quotes(conn, ids=list(weights))}
+    targets = [Target(q["symbol"], q["name"], weights[sid], conv(q["close"], q["currency"]))
+               for sid, q in quotes.items() if q["symbol"]]
+    held = {h.symbol.upper(): h.shares for h in body.holdings}
+    known = {q["symbol"].upper(): q for q in _quotes(conn, symbols=list(held)) if q["symbol"]}
+    target_syms = {t.symbol.upper(): t.symbol for t in targets}
+    holdings = {target_syms.get(k, known[k]["symbol"] if k in known else k): v for k, v in held.items()}
+    held_prices = {known[k]["symbol"]: conv(known[k]["close"], known[k]["currency"]) for k in held if k in known}
+    res = allocate(targets, body.capital, holdings, {k: x for k, x in held_prices.items() if x}, body.max_lines)
+    meta = {q["symbol"]: q for q in quotes.values()} | {q["symbol"]: q for q in known.values()}
+    for line in res["lines"]:
+        q = meta.get(line["symbol"]) or {}
+        line |= {"ticker": q.get("ticker"), "name": q.get("name") or line["name"], "price_date": q.get("price_date"),
+                 "pea_eligible": pea_eligible(q.get("isin"), q.get("country"), q.get("name")) if q else None}
+    return res | {"currency": body.currency, "source": source, "persons": people,
+                  "orders_text": orders_text(res["lines"])}
 
 
 INSIDER_SOURCES = ("sec_form4", "de_bafin", "es_cnmv", "fr_amf")
