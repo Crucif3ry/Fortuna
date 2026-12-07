@@ -748,3 +748,14 @@ def test_convergence_scores(api, api_free):
     assert api.get("/securities/NVDA").json()["convergence"]["score"] == nv["score"]
     assert api_free.get("/securities/NVDA").json()["convergence"] == {"locked": True}
     assert api_free.get("/convergence").status_code == 402
+
+
+def test_pea_badge(api, api_free):
+    """PEA* (Pro) : actions européennes éligibles d'après l'ISIN ou le pays ; jamais pour les actions américaines."""
+    fr = {p["ticker"]: p["pea_eligible"] for p in api.get("/persons/claire-exemple/positions").json()["items"]}
+    assert fr and all(fr.values())
+    us = [p["pea_eligible"] for p in api.get("/persons/test-investor/positions").json()["items"]]
+    assert us and not any(us)
+    assert all(p["pea_eligible"] is None for p in api_free.get("/persons/claire-exemple/positions").json()["items"])
+    assert api.get("/securities/MC.PA").json()["pea_eligible"] is True
+    assert api_free.get("/securities/MC.PA").json()["pea_eligible"] is None

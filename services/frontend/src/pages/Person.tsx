@@ -12,7 +12,7 @@ import {
 } from "../api";
 import { ActivityChart, FlowBars, PerformanceChart, PortfolioPie, SectorBars } from "../components/charts";
 import { AlertButton, ExportMenu, LockedRows, ProBadge, ProTeaser } from "../components/pro";
-import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, TxBadge, TxFlags, Tw } from "../components/ui";
+import { Amount, Avatar, Card, CategoryTag, CountryTag, Empty, Kpi, Loading, Pager, Segmented, PeaBadge, TxBadge, TxFlags, Tw } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { orgLabel, roleLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
@@ -336,6 +336,7 @@ export function PersonPage() {
                         ) : (
                           <span className="ticker">{p.ticker ?? "—"}</span>
                         )}
+                        <PeaBadge ok={p.pea_eligible} />
                         <span className="muted small ellipsis">{p.name}</span>
                       </div>
                     </td>
@@ -363,6 +364,7 @@ export function PersonPage() {
             </button>
           )}
           <p className="muted small note"><Tw k="person.estimates" block /></p>
+          {positions?.some((p) => p.pea_eligible) && <p className="muted small note"><Tw k="pea.note" block /></p>}
           {person.has_floor_values && <p className="muted small note">{t("person.floorNote")}</p>}
         </Card>
       )}
@@ -417,6 +419,7 @@ export function PersonPage() {
                               {x.ticker}
                             </Link>
                           ) : null}
+                          <PeaBadge ok={x.pea_eligible} />
                           <span className="muted small ellipsis" title={x.asset_description}>
                             {x.security_name ?? x.asset_description}
                           </span>

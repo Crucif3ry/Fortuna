@@ -54,6 +54,8 @@ export interface PersonDetail extends PersonSummary {
 
 export interface Position {
   security_id: number;
+  /** éligibilité indicative au PEA (Pro ; null en gratuit) */
+  pea_eligible?: boolean | null;
   ticker: string | null;
   market_symbol: string | null;
   name: string;
@@ -125,6 +127,7 @@ export interface Transaction {
   open_market?: boolean;
   /** plan de cession programmé (règle 10b5-1) */
   is_planned?: boolean;
+  pea_eligible?: boolean | null;
 }
 
 export interface Snapshot {
@@ -232,6 +235,7 @@ export interface SecurityDetail {
   id: number;
   /** score de convergence ; plan gratuit : { locked: true } (score non envoyé) */
   convergence: Convergence | { locked: true } | null;
+  pea_eligible: boolean | null;
   ticker: string | null;
   market_symbol: string;
   name: string;

@@ -13,6 +13,7 @@ from sqlalchemy.engine import Connection
 from fortuna_common.access import FREE_HISTORY_DAYS, FREE_POSITIONS, Viewer, resolve_viewer
 from fortuna_common.db import fetch_all, fetch_one, get_engine
 from fortuna_common.logs import setup_logging
+from fortuna_common.pea import pea_eligible
 
 setup_logging()
 app = FastAPI(title="Fortuna API", version="1.0", root_path="/api", docs_url="/docs", openapi_url="/openapi.json")
@@ -214,10 +215,18 @@ def person_photo(slug: str, request: Request, s: Literal["sm", "lg"] = "lg", v: 
     return Response(content=bytes(row["data"]), media_type=row["content_type"], headers={"Cache-Control": cache, "ETag": etag})
 
 
+def _pea(rows: list[dict], v: Viewer) -> list[dict]:
+    """Badge « PEA* » (Pro) : éligibilité indicative d'après l'ISIN (fortuna_common/pea.py) ; gratuit : non envoyé."""
+    for r in rows:
+        r["pea_eligible"] = pea_eligible(r.get("isin"), r.get("country"), r.get("name") or r.get("security_name")) \
+            if v.pro and r.get("security_id", r.get("ticker")) is not None else None
+    return rows
+
+
 def _positions(conn: Connection, pid: int) -> list[dict]:
     return fetch_all(conn, """
         SELECT s.id AS security_id, s.ticker, s.market_symbol, s.name, COALESCE(s.sector, 'Non classé') AS sector,
-               s.country, s.currency, pos.shares::float, pos.avg_cost_usd::float, pos.cost_usd::float,
+               s.country, s.currency, s.isin, pos.shares::float, pos.avg_cost_usd::float, pos.cost_usd::float,
                pos.price_usd::float, pos.value_usd::float, pos.unrealized_usd::float, pos.realized_usd::float,
                pos.perf_pct::float, pos.weight_pct::float, pos.basis, pos.as_of, pos.first_date, pos.is_floor
         FROM positions pos JOIN securities s ON s.id = pos.security_id
@@ -229,7 +238,7 @@ def _positions(conn: Connection, pid: int) -> list[dict]:
 def person_positions(slug: str, conn: Connection = Depends(db), v: Viewer = Depends(viewer)):
     """Gratuit : les FREE_POSITIONS plus grosses lignes, le reste agrégé (montant total, sans le détail)."""
     p = _person(conn, slug)
-    rows = _positions(conn, p["id"])
+    rows = _pea(_positions(conn, p["id"]), v)
     if v.pro or len(rows) <= FREE_POSITIONS:
         return {"items": rows, "locked": 0, "locked_value_usd": 0.0}
     rest = rows[FREE_POSITIONS:]
@@ -323,11 +332,12 @@ def person_transactions(
         SELECT t.id, t.tx_date, t.filed_date, t.tx_type, t.source, t.source_url, t.shares::float, t.price::float,
                t.open_market, t.is_planned,
                t.amount_min::float, t.amount_max::float, t.amount::float, t.currency, t.ownership, t.asset_description,
-               s.ticker, s.market_symbol, s.name AS security_name, s.sector,
-               {EST_AMOUNT}::float AS amount_est, s.currency AS est_currency
+               s.ticker, s.market_symbol, s.name AS security_name, s.sector, s.isin, s.country,
+               t.security_id, {EST_AMOUNT}::float AS amount_est, s.currency AS est_currency
         FROM transactions t LEFT JOIN securities s ON s.id = t.security_id
         WHERE t.person_id = :id {filt}
         ORDER BY t.tx_date DESC, t.id DESC LIMIT :limit OFFSET :offset""", **params)
+    _pea(items, v)
     total = fetch_one(conn, f"SELECT count(*)::int n FROM transactions t WHERE t.person_id=:id {filt}", **params)["n"]
     # historique des photos déclarées (13F / HATVP) : variations entre deux dépôts
     snapshots = fetch_all(conn, """
@@ -419,6 +429,7 @@ def security(symbol: str, conn: Connection = Depends(db), v: Viewer = Depends(vi
     s["locked"] = 0 if v.pro else fetch_one(
         conn, "SELECT count(*)::int n FROM transactions WHERE security_id=:id AND tx_date < :cut",
         id=s["id"], cut=history_cutoff(v))["n"]
+    s["pea_eligible"] = pea_eligible(s["isin"], s["country"], s["name"]) if v.pro else None
     conv = fetch_one(conn, f"SELECT {CONV_COLS} FROM convergence_scores c WHERE c.security_id = :id", id=s["id"])
     # gratuit : le score n'est pas envoyé (seulement son existence), l'UI affiche une pastille floutée
     s["convergence"] = (conv if v.pro else {"locked": True}) if conv and conv["score"] > 0 else None

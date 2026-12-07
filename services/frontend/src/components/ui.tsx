@@ -84,6 +84,17 @@ export function TxFlags({ t }: { t: { tx_type: TxType; is_planned?: boolean } })
   return null;
 }
 
+/** « PEA* » : action européenne a priori éligible au PEA (indicatif, à vérifier auprès du courtier). */
+export function PeaBadge({ ok }: { ok?: boolean | null }) {
+  const { t } = useSession();
+  if (!ok) return null;
+  return (
+    <span className="pea-badge" title={t("pea.help")}>
+      PEA*
+    </span>
+  );
+}
+
 export function PersonLink({ slug, name }: { slug: string; name: string }) {
   return (
     <Link to={`/personne/${slug}`} className="strong-link">

@@ -247,3 +247,15 @@ def test_convergence_score_families_bonus_and_net_sale():
     assert family_of("executive", "de_bafin", "Personne étroitement liée", False) == "other_insider"
     assert family_of("executive", "sec_form4", "CEO", False) == "insider"
     assert family_of("investor", "sec_13f", None, False) is None
+
+
+def test_pea_eligibility_rule():
+    from fortuna_common.pea import pea_eligible
+
+    assert pea_eligible("FR0000121014")            # LVMH
+    assert pea_eligible("DE0007164600")            # SAP
+    assert pea_eligible("NL0000235190")            # Airbus (Pays-Bas)
+    assert not pea_eligible("US0378331005")        # Apple
+    assert not pea_eligible("GB00B03MLX29")        # Royaume-Uni : hors UE
+    assert not pea_eligible("IE00B5BMR087", name="iShares Core S&P 500 UCITS ETF")  # fonds : hors règle
+    assert pea_eligible(None, "ES") and not pea_eligible(None, "US") and not pea_eligible(None, None)

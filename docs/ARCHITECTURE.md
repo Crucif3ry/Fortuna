@@ -147,9 +147,13 @@ flowchart TD
 
     FREE --> H["history_cutoff = aujourd'hui − 30 j<br/>lignes plus anciennes jamais envoyées,<br/>seul leur nombre <code>locked</code>"]
     FREE --> L["positions : 10 premières lignes,<br/>reste agrégé <code>locked_value_usd</code>"]
-    FREE --> X["export.csv · performance · insiders<br/>→ HTTP 402 {code: pro_required}"]
-    PRO --> ALL["historique complet, toutes les lignes,<br/>export CSV, surperformance vs indice, Insiders"]
+    FREE --> X["export.csv · performance · insiders · convergence<br/>→ HTTP 402 {code: pro_required}"]
+    FREE --> N["pea_eligible = null, convergence = {locked}"]
+    PRO --> ALL["historique complet, toutes les lignes,<br/>export CSV, surperformance vs indice, Insiders,<br/>score de convergence, badge PEA*"]
 ```
+
+Badge PEA\* : règle indicative sur le préfixe de l'ISIN (UE / EEE, fonds exclus), exceptions dans
+`fortuna_common/pea_exceptions.yaml` ; le champ `pea_eligible` n'est rempli que pour un visiteur Pro.
 
 Côté `auth`, la même dépendance `require_pro` protège alertes et clés API. L'interface ne fait que refléter ces
 réponses (lignes floutées factices, `ProTeaser`) : aucune donnée Pro n'est envoyée à un visiteur gratuit.

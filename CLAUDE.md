@@ -87,6 +87,10 @@ Les services ne s'appellent pas entre eux : ils communiquent **par la base**. `m
   (élu + dirigeant), moyenne ≥ 5, faible ≥ 3. Recalculé par le pipeline (après le recalcul ciblé et le calcul complet).
   API : `GET /convergence` (Pro), `convergence` dans `/securities/{symbol}` (gratuit : `{"locked": true}`, score jamais
   envoyé) ; alertes `min_convergence`. UI : `<ConvergenceChip>`, carte en tête de la vue Insiders.
+- **Badge PEA\*** (`fortuna_common/pea.py::pea_eligible`) : action dont l'ISIN commence par un code pays UE / EEE (FR, DE,
+  ES, IT…, hors fonds/ETF repérés par le nom) = éligible **à titre indicatif** ; exceptions dans `pea_exceptions.yaml`
+  (`include` / `exclude` par ISIN). `pea_eligible` sur positions, opérations et `/securities/{symbol}` : **Pro seulement**
+  (`None` pour le gratuit). UI : `<PeaBadge>` « PEA* » + note « à vérifier auprès de votre courtier ».
 - **Montant estimé** : opération sans montant ni prix (Form 4 exercice/don/attribution, ventes sans prix) →
   quantité × cours de clôture du jour (`amount_est` + `est_currency` dans les listes d'opérations, affiché « ≈ » par
   `<Amount>`) ; le même repli est dans `TX_USD` (volumes, mensuel, secteurs, Insiders).
@@ -187,7 +191,7 @@ Migrations appliquées :
 
 La prochaine migration est la 011.
 
-État des tests : 45 tests unitaires (collector + market) et 23 tests d'intégration, tous verts.
+État des tests : 46 tests unitaires (collector + market) et 24 tests d'intégration, tous verts.
 
 Pistes ouvertes (non faites) :
 - vrai paiement : webhook du prestataire → `users.plan`, puis `BILLING_MODE` ≠ simulation ;

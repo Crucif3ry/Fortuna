@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, ApiError, type SecurityDetail } from "../api";
 import { PriceLine } from "../components/charts";
-import { Amount, Both, Card, CountryTag, Empty, Kpi, Loading, PersonCell, TxBadge } from "../components/ui";
+import { Amount, Both, Card, CountryTag, Empty, Kpi, Loading, PeaBadge, PersonCell, TxBadge } from "../components/ui";
 import { fmtDate, fmtNumber, fmtPct, perfClass, SOURCE_LABEL } from "../format";
 import { roleLabel, sectorLabel } from "../i18n";
 import { useSession } from "../session";
@@ -47,6 +47,7 @@ export function StockPage() {
             {s.industry && <span className="muted">· {s.industry}</span>}
             {s.isin && <span className="muted">· ISIN {s.isin}</span>}
             {s.cusip && <span className="muted">· CUSIP {s.cusip}</span>}
+            <PeaBadge ok={s.pea_eligible} />
             <ConvergenceChip c={s.convergence} />
           </div>
         </div>

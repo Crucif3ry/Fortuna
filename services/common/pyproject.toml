@@ -8,6 +8,7 @@ dependencies = [
   "httpx>=0.27,<1",
   "pydantic-settings>=2.4,<3",
   "pyjwt>=2.8,<3",
+  "pyyaml>=6,<7",
 ]
 
 [build-system]
@@ -16,4 +17,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["fortuna_common"]
+
+[tool.setuptools.package-data]
+fortuna_common = ["*.yaml"]
 

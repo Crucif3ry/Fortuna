@@ -1,0 +1,4 @@
+# Exceptions à la règle « ISIN d'un pays de l'UE / EEE = éligible PEA » (fortuna_common/pea.py).
+# include : sociétés éligibles malgré un ISIN hors UE ; exclude : ISIN européen mais non éligible.
+include: []
+exclude: []
